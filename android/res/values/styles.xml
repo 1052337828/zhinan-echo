@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="EchoTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#6B469B</item>
+        <item name="android:statusBarColor">#1F182D</item>
+        <item name="android:navigationBarColor">#F7F6FA</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#F7F6FA</item>
+    </style>
+</resources>

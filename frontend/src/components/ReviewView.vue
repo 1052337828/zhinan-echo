@@ -785,4 +785,41 @@ onMounted(async () => {
   .tree-sec-name { min-width: 0; max-width: none; }
   .form-hint { margin-left: 0; }
 }
+
+/* 窄屏：头部操作分出一行，任务标题与知识点可换行，操作始终可点 */
+@media (max-width: 600px) {
+  .review-head { padding: 12px 52px 10px 12px; gap: 8px; }
+  .head-text { flex-basis: 100%; }
+  .head-ops {
+    width: 100%; gap: 6px; padding-top: 10px;
+    border-top: 1px solid var(--line-1);
+  }
+  .head-ops :deep(.el-button) { min-height: 36px; }
+  .head-ops :deep(.el-button.is-text) { padding-left: 6px; padding-right: 6px; }
+  .head-ops :deep(.el-button--primary) { flex: 1 1 100%; margin-top: 2px; }
+
+  .exam-card { padding: 14px 12px 0; }
+  .e-head { gap: 8px; }
+  .e-title { overflow-wrap: anywhere; }
+  .e-meta { gap: 2px 10px; }
+  .e-ops { width: 100%; margin: 2px 0 0; gap: 2px; }
+  .e-ops :deep(.el-button.is-text) { min-height: 34px; padding: 6px 8px; }
+  .e-progress { margin-top: 12px; }
+  .e-stats { row-gap: 2px; }
+
+  .tree summary { min-height: 40px; }
+  .tree-body { padding-left: 12px; }
+  .tree-pts { overflow-wrap: anywhere; }
+
+  .days { margin-left: -12px; margin-right: -12px; }
+  .day { padding-left: 12px; padding-right: 12px; }
+  .day-meta { margin-left: 0; width: 100%; flex-wrap: wrap; gap: 2px 8px; }
+  .points { padding-left: 20px; }
+  .point-item { flex-wrap: wrap; }
+  .point-text { flex-basis: 100%; }
+  .point-ops { opacity: 1; margin-left: auto; }
+  .pt-act { min-height: 30px; padding: 4px 8px; }
+
+  .today-bar { padding: 10px 12px; }
+}
 </style>

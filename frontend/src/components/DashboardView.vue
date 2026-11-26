@@ -565,4 +565,45 @@ body[data-theme="dark"] .brief-alert.urgent { color: #F593A3; }
   .brief-act, .ddl-item, .review-item { padding-left: 16px; padding-right: 16px; }
   .file-item { padding-left: 16px; padding-right: 16px; }
 }
+
+/* 窄屏首页：先看待办与复习，再展开数字和简报，全部单列阅读 */
+@media (max-width: 600px) {
+  .dashboard { gap: 12px; padding-bottom: 12px; }
+  .page-head { order: 0; }
+  .two-col { order: 1; }
+  .stats { order: 2; }
+  .briefing-card { order: 3; }
+
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat { padding: 12px 14px; }
+  .sc-label { font-size: 12.5px; }
+  .sc-num { font-size: 26px; margin-top: 5px; }
+  .sc-foot { margin-top: 4px; line-height: 1.45; }
+
+  .two-col { gap: 12px; }
+  .col-card { padding-bottom: 4px; }
+  .card-head { gap: 8px; padding: 12px 0 8px; }
+  .more-link { min-height: 28px; }
+
+  .head-actions { gap: 6px; }
+  .head-actions :deep(.el-button) { min-height: 38px; }
+  .head-actions :deep(.el-button + .el-button) { margin-left: 0; }
+
+  .brief-act { align-items: flex-start; }
+  .brief-act-title { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; overflow-wrap: anywhere; }
+  .brief-act-meta { flex-wrap: wrap; margin-top: 2px; }
+  .brief-act-meta > span { white-space: normal; overflow: visible; text-overflow: clip; }
+  .brief-file-tag { max-width: 100%; }
+
+  .ddl-item { align-items: flex-start; }
+  .ddl-title { line-height: 1.5; overflow-wrap: anywhere; }
+  .ddl-meta { flex-wrap: wrap; gap: 3px 8px; }
+  .rv-top { align-items: flex-start; gap: 8px; }
+  .rv-course { line-height: 1.45; overflow-wrap: anywhere; }
+  .rv-days { flex-shrink: 0; }
+  .rv-topics { line-height: 1.6; }
+
+  .file-item { align-items: flex-start; }
+  .file-name { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; overflow-wrap: anywhere; }
+}
 </style>

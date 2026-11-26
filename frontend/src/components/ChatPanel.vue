@@ -1186,7 +1186,10 @@ textarea.chat-input:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* 响应式 */
 @media (max-width: 768px) {
-  .session-bar { padding: 8px 50px 8px 10px; }
+  .session-bar { padding: 6px 8px; min-width: 0; gap: 5px; }
+  .sess-btn { min-height: 44px; }
+  textarea.chat-input { font-size: 16px; }
+  .upload-btn, .send-btn { min-width: 44px; min-height: 44px; }
   .sess-title { display: none; }
   .sess-btn.model-pill { max-width: 140px; padding: 0 8px; }
   .mp-text { max-width: 84px; }

@@ -6,6 +6,7 @@ backend/data/
 frontend/node_modules/
 frontend/dist/
 /dist/windows/
+/dist/android/
 __pycache__/
 *.pyc
 .pytest_cache/

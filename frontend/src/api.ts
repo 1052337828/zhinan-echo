@@ -1,5 +1,6 @@
 /* API 封装：统一 token、错误提示 */
 import { ElMessage } from 'element-plus'
+import { isAndroidApp, saveAndroidFile } from './utils/androidFiles'
 
 const BASE = import.meta.env.DEV ? '' : ''   // 开发模式走 vite proxy，生产同源
 
@@ -284,7 +285,7 @@ export const api = {
   },
   // 下载原文件：带登录态取回再保存（文件名用原始文件名）
   downloadFile: async (id: number, filename: string) => {
-    saveBlob(await fetchBlob(`/api/files/${id}/download`, '下载'), filename)
+    await saveBlob(await fetchBlob(`/api/files/${id}/download`, '下载'), filename)
   },
   // 打印版复习计划：在新标签页打开，用票据链接
   reviewPrintUrl: async (examId: number): Promise<string> => {
@@ -296,7 +297,7 @@ export const api = {
 
   // 导出文件（带 JWT 认证，fetch 拿 blob 后触发下载）
   exportFile: async (path: string, filename: string) => {
-    saveBlob(await fetchBlob(path, '导出'), filename)
+    await saveBlob(await fetchBlob(path, '导出'), filename)
   },
 
   // 日历订阅：一个只属于这位用户的 .ics 链接，加到手机日历后 DDL / 考试 / 复习任务自动同步
@@ -369,7 +370,11 @@ export const api = {
 }
 
 /** 把 blob 保存成文件 */
-function saveBlob(blob: Blob, filename: string) {
+async function saveBlob(blob: Blob, filename: string) {
+  if (isAndroidApp()) {
+    await saveAndroidFile(blob, filename)
+    return
+  }
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

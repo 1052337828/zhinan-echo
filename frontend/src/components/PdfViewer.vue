@@ -418,4 +418,19 @@ function openNewTab() {
 .pv-native {
   width: 100%; height: 100%; min-height: 520px; border-radius: 6px; background: #FFFFFF;
 }
+
+/* 窄屏：工具条可换行、按钮加大，画布留白收窄 */
+@media (max-width: 600px) {
+  .pdf-viewer { border-radius: var(--r-sm); }
+  .pv-bar { padding: 8px; gap: 6px; }
+  .pv-group { gap: 3px; }
+  .pv-grow { display: none; }
+  .pv-sep { display: none; }
+  .pv-btn { width: 34px; height: 34px; }
+  .pv-page-in { width: 46px; height: 34px; font-size: 13px; }
+  .pv-total { margin-right: 0; font-size: 11.5px; }
+  .pv-pct { min-width: 46px; height: 34px; padding: 0 4px; }
+  .pv-mode-btn { height: 34px; padding: 0 8px; white-space: nowrap; }
+  .pv-stage { padding: 10px; min-height: 280px; }
+}
 </style>

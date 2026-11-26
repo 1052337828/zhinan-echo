@@ -25,6 +25,7 @@ async function enterWorkspace() {
 }
 
 async function submit() {
+  if (loading.value) return
   if (!form.username || !form.password) return ElMessage.warning('请输入用户名和密码')
   if (isRegister.value) {
     if (form.password.length < 8) return ElMessage.warning('密码至少 8 位')
@@ -112,6 +113,7 @@ function scrollTo(id: string) {
           <div class="card-head">
             <EchoLogo :size="34" class="card-logo" />
             <div class="card-heading">
+              <p class="mobile-brand">知南·Echo</p>
               <h2 class="card-title">{{ isRegister ? '创建账号' : '欢迎回来' }}</h2>
               <p class="card-slogan">知南而行，必有回响</p>
             </div>
@@ -129,8 +131,8 @@ function scrollTo(id: string) {
                 type="password"
                 class="field-input"
                 placeholder="请输入密码"
-                autocomplete="current-password"
-                @keyup.enter="submit"
+                :autocomplete="isRegister ? 'new-password' : 'current-password'"
+                :enterkeyhint="isRegister ? 'next' : 'go'"
               />
             </label>
             <label class="field" v-if="isRegister">
@@ -156,6 +158,10 @@ function scrollTo(id: string) {
               {{ isRegister ? '返回登录' : '注册新账号' }}
             </button>
           </div>
+
+          <button v-if="!isRegister" type="button" class="mobile-demo btn-cta ghost" :disabled="loading" @click="demoLogin">
+            体验演示
+          </button>
 
           <div class="demo-row">
             <span class="demo-label">快速填入演示账号</span>
@@ -563,6 +569,8 @@ function scrollTo(id: string) {
 .ip-item :deep(.el-icon) { color: var(--brand); flex-shrink: 0; margin-top: 2px; }
 
 /* 响应式 */
+.mobile-brand, .mobile-demo { display: none; }
+
 @media (max-width: 1040px) {
   .hero { grid-template-columns: 1fr; gap: 36px; padding-bottom: 40px; }
   .hero-right { justify-content: flex-start; }
@@ -572,16 +580,24 @@ function scrollTo(id: string) {
   .intro-body, .intro-body.reverse { grid-template-columns: 1fr; gap: 28px; }
 }
 @media (max-width: 768px) {
-  .login-page { padding: 0 18px 40px; }
-  .top-nav { margin-bottom: 28px; padding: 14px 0; }
-  .top-links { display: none; }
-  .sub-name { display: none; }
-  .hero-title { font-size: 27px; }
-  .hero-sub { font-size: 14.5px; }
-  .hero-cta { flex-wrap: wrap; }
-  .login-card { max-width: 100%; padding: 24px 20px; }
-  .intro-section { padding: 32px 0; }
-  .intro-title { font-size: 21px; }
-  .intro-mock { padding: 18px; }
+  .login-page {
+    padding: max(16px, env(safe-area-inset-top))
+      max(16px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+  }
+  .top-nav, .hero-left, .intro-section, .card-slogan, .demo-row { display: none; }
+  .hero { flex: 0 0 auto; margin: auto; padding: 0; }
+  .hero-right { justify-content: center; }
+  .login-card { max-width: 396px; padding: 22px 18px; }
+  .card-head { margin-bottom: 20px; }
+  .mobile-brand { display: block; margin: 0 0 4px; font-size: 13px; color: var(--brand); }
+  .login-form { gap: 12px; }
+  .field-input { height: 46px; font-size: 16px; }
+  .submit-btn { height: 46px; }
+  .switch-row { margin-top: 8px; }
+  .switch-link { min-height: 44px; padding: 0 4px; }
+  .mobile-demo { display: flex; width: 100%; height: 44px; margin-top: 4px; }
+  .mobile-demo:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 </style>

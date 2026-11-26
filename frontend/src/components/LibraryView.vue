@@ -931,7 +931,7 @@ onMounted(async () => {
 
     <!-- 详情抽屉 -->
     <el-drawer v-model="showDetail" :title="detail?.filename || '资料详情'" size="min(760px, 100vw)"
-               append-to-body destroy-on-close class="fx-drawer fx-scope fx-touch" @closed="onDrawerClosed">
+               append-to-body destroy-on-close class="fx-drawer fx-scope fx-touch lib-preview-drawer" @closed="onDrawerClosed">
       <div v-loading="detailLoading" class="detail">
         <template v-if="detail">
         <div class="detail-toolbar">
@@ -1428,13 +1428,121 @@ onMounted(async () => {
   .search { max-width: none; flex-basis: 100%; }
   .meta { margin-left: 0; flex-basis: 100%; }
 }
+
+/* 窄屏：上传、工具栏分层，文件名换行，操作常驻 */
+@media (max-width: 600px) {
+  .lib-wrap { padding: 2px 0 4px; gap: 12px; }
+  .upload { padding: 12px; gap: 10px; }
+  .up-text { flex-basis: 100%; }
+  .up-text b { font-size: 13.5px; }
+  .up-target { width: 100%; margin-left: 0; gap: 6px; }
+  .up-target-sel { flex: 1; width: auto; min-width: 0; }
+  .upload > :deep(.el-button) { width: 100%; min-height: 38px; }
+
+  .lib-toolbar { padding: 10px 12px; gap: 8px; }
+  .lib-toolbar .row > .fx-grow { display: none; }
+  .lib-toolbar :deep(.el-button) { min-height: 34px; }
+  .search { flex-basis: 100%; max-width: none; }
+  .course-sel { width: 100%; }
+  .lib-toolbar :deep(.el-input__wrapper),
+  .lib-toolbar :deep(.el-select__wrapper) { min-height: 36px; }
+  .chips {
+    padding-top: 10px; gap: 6px;
+    border-top: 1px solid var(--line-1);
+  }
+  .chip { min-height: 32px; }
+  .chip-sep { display: none; }
+
+  .batch-bar { padding: 8px 12px; gap: 8px 10px; }
+  .batch-bar :deep(.el-button) { min-height: 32px; }
+
+  .file-row { padding: 12px; gap: 8px 10px; }
+  .f-ext { flex-basis: 38px; }
+  .f-main { min-width: 0; }
+  .f-line { flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; }
+  .f-title {
+    white-space: normal; overflow: visible; text-overflow: clip;
+    line-height: 1.5; overflow-wrap: anywhere;
+  }
+  .f-sub { row-gap: 2px; }
+  .f-kw { padding: 2px 0; }
+  .f-actions {
+    flex: 0 0 100%; justify-content: flex-start;
+    flex-wrap: wrap; gap: 14px; padding-top: 2px;
+  }
+  .f-actions :deep(.el-button) { min-height: 32px; }
+
+  .detail { gap: 12px; }
+  .detail-toolbar { gap: 8px 12px; padding-bottom: 8px; }
+  .detail-toolbar :deep(.el-button) { min-height: 32px; }
+  .meta { flex-basis: 100%; margin-left: 0; font-size: 11.5px; }
+  .detail-tabs :deep(.el-tabs__header) {
+    position: sticky; top: 0; z-index: 2;
+    margin: 0 0 10px; padding-top: 4px;
+    background: var(--white);
+  }
+  .detail-tabs :deep(.el-tabs__nav-wrap::after) { height: 1px; }
+  .preview-area { min-height: 0; }
+  .docx-html { padding: 14px; }
+  .content-preview { padding: 12px 14px; }
+  .form-hint { margin-left: 0; }
+}
+
 @media (max-width: 480px) {
-  .course-sel { flex: 1 1 140px; width: auto; }
+  .course-sel { flex: 1 1 100%; width: auto; }
   .chip-sep { display: none; }
   .form-hint { margin-left: 0; }
   .tag-row { grid-template-columns: 52px minmax(0, 1fr); gap: 10px; }
 }
 @media (hover: none) {
   .f-actions { opacity: 1; }
+}
+</style>
+
+<!-- 详情抽屉被 teleport 到 body，用专用类 + 非 scoped 样式保证 Element Plus 的 DOM 真正命中 -->
+<style>
+@media (max-width: 600px) {
+  .el-drawer.lib-preview-drawer {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    border-radius: 0 !important;
+  }
+  .el-drawer.lib-preview-drawer .el-drawer__header {
+    flex: 0 0 auto;
+    position: relative;
+    margin: 0;
+    padding: 12px 52px 10px 16px;
+    border-bottom: 1px solid var(--line-1);
+    background: var(--white);
+  }
+  .el-drawer.lib-preview-drawer .el-drawer__title {
+    max-width: 100%;
+    font-size: 14px;
+    line-height: 1.5;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .el-drawer.lib-preview-drawer .el-drawer__close-btn {
+    position: absolute; top: 4px; right: 4px;
+    width: 44px; height: 44px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .el-drawer.lib-preview-drawer .el-drawer__body {
+    padding: 12px 14px calc(16px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .lib-preview-drawer .pdf-viewer { --pv-height: calc(100dvh - 230px) !important; }
+  .lib-preview-drawer .md-viewer { --mv-height: calc(100dvh - 230px) !important; }
+  .lib-preview-drawer .preview-img { max-height: calc(100dvh - 240px); }
+  .lib-preview-drawer .docx-html,
+  .lib-preview-drawer .preview-text,
+  .lib-preview-drawer .content-preview,
+  .lib-preview-drawer .pptx-slides { max-height: calc(100dvh - 240px); }
 }
 </style>

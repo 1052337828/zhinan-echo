@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, h, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElSkeleton } from 'element-plus'
 import { api, clearToken } from '../api'
 import { onEchoEvent, type NavigateDetail, type RefreshDetail } from '../composables/useEvents'
@@ -46,6 +46,34 @@ const menu: { key: ViewKey; label: string; icon: string; disabled?: boolean }[] 
   { key: 'review', label: '复习计划', icon: 'Notebook' },
   { key: 'settings', label: '系统设置', icon: 'Setting' },
 ]
+const mobileMenu = [
+  { key: 'dashboard', label: '首页', icon: 'HomeFilled' },
+  { key: 'chat', label: '助教', icon: 'ChatDotRound' },
+  { key: 'ddl', label: '待办', icon: 'AlarmClock' },
+  { key: 'library', label: '资料', icon: 'Collection' },
+] as const
+const mobileTitle = computed(() => view.value === 'dashboard' ? '知南·Echo' : menu.find(item => item.key === view.value)?.label)
+const showMobileMore = ref(false)
+
+function handleAndroidBack(event: Event) {
+  if (showMobileMore.value || showNotis.value || showProfile.value) {
+    showMobileMore.value = showNotis.value = showProfile.value = false
+    event.preventDefault()
+    return
+  }
+  const overlays = Array.from(document.querySelectorAll<HTMLElement>('.el-overlay'))
+    .filter(overlay => overlay.getClientRects().length > 0)
+    .sort((a, b) => Number(getComputedStyle(b).zIndex) - Number(getComputedStyle(a).zIndex))
+  const close = overlays[0]?.querySelector<HTMLButtonElement>('.el-dialog__headerbtn, .el-drawer__close-btn')
+  if (close) {
+    close.click()
+    event.preventDefault()
+  } else if (view.value !== 'dashboard') {
+    switchView('dashboard')
+    event.preventDefault()
+  }
+}
+
 let timer: any = null
 let polled = false
 
@@ -140,6 +168,7 @@ onEchoEvent<RefreshDetail>('echo:refresh', async (d) => {
 })
 
 onMounted(async () => {
+  window.addEventListener('echo:android-back', handleAndroidBack)
   pollNotis()
   timer = setInterval(pollNotis, 30000)
   try {
@@ -163,7 +192,10 @@ onMounted(async () => {
     } catch { /* ignore */ }
   }
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  window.removeEventListener('echo:android-back', handleAndroidBack)
+})
 
 function logout() {
   clearToken()
@@ -228,6 +260,16 @@ function logout() {
       </div>
     </aside>
 
+    <header class="mobile-header">
+      <EchoLogo :size="25" />
+      <span>{{ mobileTitle }}</span>
+      <button type="button" class="mobile-bell" aria-label="提醒" @click="openNotis">
+        <el-badge :value="unread" :hidden="!unread" :max="99">
+          <el-icon :size="21"><Bell /></el-icon>
+        </el-badge>
+      </button>
+    </header>
+
     <!-- ========== 主内容区 ========== -->
     <main class="main">
       <div class="content">
@@ -262,18 +304,35 @@ function logout() {
     </main>
 
     <!-- ========== 移动端底部 Tab ========== -->
-    <nav class="mobile-tabs">
-      <div
-        v-for="m in menu.filter(x => !x.disabled)"
-        :key="m.key"
+    <nav class="mobile-tabs" aria-label="手机导航">
+      <button
+        v-for="item in mobileMenu"
+        :key="item.key"
+        type="button"
         class="mtab"
-        :class="{ active: view === m.key }"
-        @click="switchView(m.key)"
+        :class="{ active: view === item.key }"
+        :aria-current="view === item.key ? 'page' : undefined"
+        @click="switchView(item.key)"
       >
-        <el-icon :size="19"><component :is="m.icon" /></el-icon>
-        <span>{{ m.label }}</span>
-      </div>
+        <el-icon :size="21"><component :is="item.icon" /></el-icon>
+        <span>{{ item.label }}</span>
+      </button>
+      <button type="button" class="mtab" :class="{ active: view === 'review' || view === 'settings' }"
+              :aria-expanded="showMobileMore" @click="showMobileMore = true">
+        <el-icon :size="21"><MoreFilled /></el-icon>
+        <span>更多</span>
+      </button>
     </nav>
+    <el-drawer v-model="showMobileMore" title="更多" direction="btt" size="auto" class="mobile-more-sheet" append-to-body>
+      <div class="mobile-more-options">
+        <button type="button" @click="showMobileMore = false; switchView('review')">
+          <el-icon :size="19"><Notebook /></el-icon> 复习计划
+        </button>
+        <button type="button" @click="showMobileMore = false; switchView('settings')">
+          <el-icon :size="19"><Setting /></el-icon> 系统设置
+        </button>
+      </div>
+    </el-drawer>
 
     <!-- ========== 通知抽屉 ========== -->
     <el-drawer v-model="showNotis" title="提醒中心" size="min(400px, 92vw)" :destroy-on-close="true">
@@ -300,15 +359,6 @@ function logout() {
         </div>
       </template>
     </el-drawer>
-
-    <!-- ========== 移动端：侧栏隐藏，通知入口固定在右上角 ========== -->
-    <div class="noti-mobile" role="button" tabindex="0" aria-label="提醒" @click="openNotis" @keydown.enter="openNotis">
-      <el-badge :value="unread" :hidden="!unread" :max="99">
-        <div class="noti-btn mobile">
-          <el-icon :size="18"><Bell /></el-icon>
-        </div>
-      </el-badge>
-    </div>
 
     <!-- ========== 用户信息弹窗 ========== -->
     <UserProfile
@@ -527,25 +577,34 @@ body[data-theme="light"] .mode-tag.llm { color: #26804B; }
 .noti-body { font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
 .noti-time { font-size: 11.5px; color: var(--ink-3); margin-top: 6px; font-variant-numeric: tabular-nums; }
 
-/* ============ 移动端底部导航 ============ */
+/* ============ 移动端导航 ============ */
+.mobile-header, .mobile-tabs { display: none; }
+.mobile-header {
+  align-items: center; gap: 10px; padding: env(safe-area-inset-top, 0px) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
+  background: var(--white); border-bottom: 1px solid var(--line-1);
+  color: var(--ink-1); font-size: 15px; font-weight: 700;
+}
+.mobile-bell {
+  margin-left: auto; display: grid; place-items: center;
+  width: 44px; min-height: 44px; color: var(--ink-1); background: none; border: 0;
+}
 .mobile-tabs {
-  display: none;
-  position: fixed; left: 0; right: 0; bottom: 0;
-  z-index: 100;
-  background: var(--white);
-  border-top: 1px solid var(--line-1);
-  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
-  justify-content: space-around;
+  background: var(--white); border-top: 1px solid var(--line-1);
+  padding: 3px max(6px, env(safe-area-inset-right)) calc(3px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
 }
 .mtab {
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-  font-size: 10.5px; color: var(--ink-3); cursor: pointer;
-  padding: 5px 4px; flex: 1; min-width: 0; white-space: nowrap;
-  border-radius: 8px; transition: color 0.15s, background-color 0.15s;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  min-height: 48px; min-width: 0; flex: 1; padding: 4px;
+  font: inherit; font-size: 11px; color: var(--ink-2); white-space: nowrap;
+  background: none; border: 0; border-radius: var(--r-sm); cursor: pointer;
 }
-.mtab.active {
-  color: var(--brand); font-weight: 600;
-  background: var(--brand-6);
+.mtab.active { color: var(--brand); font-weight: 600; background: var(--brand-6); }
+.mobile-more-options { display: grid; gap: 8px; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.mobile-more-options button {
+  display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 12px;
+  text-align: left; font: inherit; color: var(--ink-1); background: var(--white);
+  border: 1px solid var(--line-1); border-radius: var(--r-sm);
 }
 
 /* ============ 新账号三步引导 ============ */
@@ -585,11 +644,14 @@ body[data-theme="light"] .mode-tag.llm { color: #26804B; }
 
 @media (max-width: 900px) {
   .sidebar { display: none; }
-  .mobile-tabs { display: flex; }
-  .main { padding: 12px 12px calc(72px + env(safe-area-inset-bottom)); }
-  .noti-mobile {
-    display: block; position: fixed; top: 12px; right: 12px; z-index: 60;
-    cursor: pointer;
-  }
+  .layout { flex-direction: column; height: 100%; height: 100dvh; }
+  .mobile-header, .mobile-tabs { display: flex; flex-shrink: 0; }
+  .main { min-height: 0; padding: 10px max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); }
+  .first-run { padding: 10px 12px; gap: 6px; }
+  .fr-steps { flex: 1 1 100%; }
+  .fr-step { flex: 1 1 108px; min-height: 44px; padding: 6px; }
+}
+@media (max-width: 900px) and (max-height: 500px) {
+  .layout:has(textarea.chat-input:focus) .mobile-tabs { display: none; }
 }
 </style>

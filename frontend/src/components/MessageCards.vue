@@ -551,7 +551,7 @@ const previewKind = computed(() => {
     top="6vh"
     append-to-body
     @close="closePreview"
-    class="preview-dialog"
+    class="preview-dialog chat-quote-dialog"
   >
     <div v-if="previewFile" class="preview-body">
       <div v-if="previewFile.section || previewFile.page" class="preview-loc">
@@ -792,4 +792,94 @@ body[data-theme="dark"] .brief-warn { color: #F593A3; }
 .cand-flag.err { color: #C0324B; }
 .cand-flag.warn { color: #A66A0A; }
 .cand-done { font-size: 12.5px; font-weight: 600; color: #26804B; }
+
+/* 窄屏：卡片标题换行，引用与操作更容易点中 */
+@media (max-width: 600px) {
+  .card-inner { padding: 10px; }
+  .row { align-items: flex-start; }
+  .ddl-title {
+    white-space: normal; overflow: visible; text-overflow: clip;
+    line-height: 1.5; overflow-wrap: anywhere;
+  }
+  .ddl-due { margin-left: 0; padding-top: 1px; }
+  .row .ddl-due { margin-left: auto; }
+  .src-row.link { min-height: 36px; }
+  .src-name { min-width: 0; overflow-wrap: anywhere; }
+  .icon-btn { width: 32px; height: 32px; }
+  .file-line { flex-wrap: wrap; }
+  .file-name {
+    flex: 1 1 0; min-width: 0;
+    white-space: normal; overflow: visible; text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .file-meta { flex: 1 1 100%; max-width: 100%; }
+  .cand-row { padding: 8px; }
+  .cand-in, .cand-sel { min-height: 34px; }
+  .cand-in.course, .cand-in.due { flex: 1 1 100%; width: 100%; }
+  .card-actions { flex-wrap: wrap; gap: 8px 14px; }
+  .link-btn { min-height: 30px; }
+}
+</style>
+
+<!-- 预览弹窗被 teleport 到 body，用专用类 + 非 scoped 样式保证 Element Plus 的 DOM 真正命中 -->
+<style>
+@media (max-width: 600px) {
+  .el-dialog.chat-quote-dialog {
+    --el-dialog-width: 100vw !important;
+    --el-dialog-margin-top: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    display: flex;
+    flex-direction: column;
+  }
+  .el-dialog.chat-quote-dialog .el-dialog__header {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 12px 52px 10px 16px;
+    border-bottom: 1px solid var(--line-1);
+    background: var(--white);
+  }
+  .el-dialog.chat-quote-dialog .el-dialog__title {
+    font-size: 14px;
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .el-dialog.chat-quote-dialog .el-dialog__headerbtn { top: 4px; right: 4px; width: 44px; height: 44px; }
+  .el-dialog.chat-quote-dialog .el-dialog__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px 14px 12px;
+  }
+  .el-dialog.chat-quote-dialog .el-dialog__footer {
+    flex: 0 0 auto;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line-1);
+    background: var(--white);
+  }
+  .el-dialog.chat-quote-dialog .el-dialog__footer .el-button + .el-button { margin-left: 8px; }
+
+  .chat-quote-dialog .preview-body {
+    height: 100%;
+    min-height: 0;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .chat-quote-dialog .pdf-viewer { --pv-height: calc(100dvh - 230px) !important; }
+  .chat-quote-dialog .md-viewer { --mv-height: calc(100dvh - 230px) !important; }
+  .chat-quote-dialog .preview-img { align-self: center; max-height: calc(100dvh - 200px); }
+  .chat-quote-dialog .preview-docx,
+  .chat-quote-dialog .preview-pptx,
+  .chat-quote-dialog .preview-text { max-height: calc(100dvh - 200px); }
+}
 </style>

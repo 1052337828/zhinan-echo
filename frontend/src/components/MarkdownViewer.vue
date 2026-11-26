@@ -311,4 +311,45 @@ async function copyAll() {
   font-size: 12px;
   color: var(--ink-3);
 }
+
+/* 窄屏：目录改为纵向列表，正文留白收紧，表格与代码内部滚动 */
+@media (max-width: 600px) {
+  .mv-bar { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
+  .mv-tabs { flex-shrink: 0; }
+  .mv-tab { min-height: 30px; padding: 5px 10px; }
+  .mv-btn { min-height: 34px; }
+  .mv-toc {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 2px;
+    max-height: 32vh;
+    padding: 8px 12px;
+  }
+  .mv-toc-item {
+    width: 100%;
+    padding: 7px 8px;
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mv-toc-item.lv-2 { padding-left: 18px; }
+  .mv-toc-item.lv-3 { padding-left: 28px; }
+
+  .mv-scroll { padding: 14px 14px 18px; }
+  .mv-prose { font-size: 14px; line-height: 1.8; }
+  .mv-prose :deep(.md-h1) { font-size: 19px; }
+  .mv-prose :deep(.md-h2) { font-size: 16px; }
+  .mv-prose :deep(pre) { max-width: 100%; padding: 12px; }
+  .mv-prose :deep(pre code) { font-size: 12.5px; }
+  .mv-prose :deep(table) {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    font-size: 13px;
+  }
+  .mv-prose :deep(th), .mv-prose :deep(td) { padding: 6px 9px; white-space: nowrap; }
+  .mv-source { font-size: 12.5px; line-height: 1.7; tab-size: 2; }
+}
 </style>

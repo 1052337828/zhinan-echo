@@ -462,7 +462,7 @@ onMounted(async () => {
 <template>
   <div class="ddl-wrap fx-scope fx-touch">
     <div class="fx-panel fx-toolbar">
-      <el-radio-group v-model="viewMode" aria-label="视图方式">
+      <el-radio-group v-model="viewMode" class="ddl-view-switch" aria-label="视图方式">
         <el-radio-button value="list">列表视图</el-radio-button>
         <el-radio-button value="matrix">优先级矩阵</el-radio-button>
       </el-radio-group>
@@ -710,7 +710,7 @@ onMounted(async () => {
 
     <!-- 关联资料快捷预览 -->
     <el-dialog v-model="previewOpen" :title="previewFile ? previewFile.filename : '资料预览'"
-               width="min(860px, 94vw)" top="6vh" append-to-body class="fx-dialog fx-scope">
+               width="min(860px, 94vw)" top="6vh" append-to-body class="fx-dialog fx-scope ddl-related-dialog">
       <div v-if="previewFile" class="rf-preview-body">
         <div v-if="previewFile.reason" class="rf-preview-reason">
           关联依据：{{ previewFile.course ? `${previewFile.course} · ` : '' }}{{ previewFile.reason }}
@@ -1012,5 +1012,119 @@ onMounted(async () => {
   .done-row { grid-template-columns: minmax(0, 1fr) auto; }
   .done-due { display: none; }
   .form-hint { margin-left: 0; }
+}
+
+/* 窄屏：工具条与筛选分成清晰两组，条目操作常驻，长标题换行 */
+@media (max-width: 600px) {
+  .ddl-wrap { padding: 2px 0 4px; gap: 12px; }
+  .fx-toolbar { padding: 10px 54px 10px 12px; row-gap: 8px; }
+  .fx-toolbar .fx-grow { display: none; }
+  .ddl-view-switch { width: 100%; }
+  .ddl-view-switch :deep(.el-radio-button) { flex: 1 1 0; }
+  .ddl-view-switch :deep(.el-radio-button__inner) {
+    width: 100%; min-height: 36px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .fx-toolbar :deep(.el-button) { min-height: 36px; }
+
+  .ddl-subbar { align-items: stretch; gap: 10px; }
+  .stats { gap: 4px 14px; }
+  .ddl-filters {
+    width: 100%; gap: 8px; padding-top: 10px;
+    border-top: 1px solid var(--line-1);
+  }
+  .ddl-search, .ddl-course-sel { flex: 1 1 100%; width: auto; }
+  .ddl-filters :deep(.el-input__wrapper),
+  .ddl-filters :deep(.el-select__wrapper) { min-height: 36px; }
+
+  .board { padding: 0 14px; }
+  .ddl-item { margin: 0 -14px; padding: 12px 14px 12px 16px; gap: 8px 12px; }
+  .d-main { flex-basis: 100%; }
+  .d-title { line-height: 1.5; overflow-wrap: anywhere; }
+  .d-sub { line-height: 1.65; }
+  .d-detail {
+    flex-basis: 100%; min-width: 0;
+    white-space: normal; overflow: visible; text-overflow: clip;
+  }
+  .d-file-link { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  .d-side { flex-wrap: wrap; gap: 4px 8px; }
+  .d-ops {
+    width: 100%; min-width: 0; margin-left: 0;
+    justify-content: flex-start; flex-wrap: wrap; gap: 8px;
+  }
+  .d-op { opacity: 1; pointer-events: auto; min-height: 32px; padding: 0 4px; }
+  .d-ops :deep(.el-button) { min-height: 32px; }
+
+  .m-title { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }
+  .m-item { align-items: flex-start; }
+  .m-meta { white-space: normal; text-align: right; }
+
+  .done-box.fx-panel { padding-left: 14px; padding-right: 14px; }
+  .done-row { gap: 8px; }
+  .done-name { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; }
+  .done-ops :deep(.el-button) { min-height: 32px; }
+}
+</style>
+
+<!-- 预览弹窗被 teleport 到 body，用专用类 + 非 scoped 样式保证 Element Plus 的 DOM 真正命中 -->
+<style>
+@media (max-width: 600px) {
+  .ddl-related-dialog.el-dialog {
+    --el-dialog-width: 100vw !important;
+    --el-dialog-margin-top: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    display: flex;
+    flex-direction: column;
+  }
+  .el-dialog.ddl-related-dialog .el-dialog__header {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 12px 52px 10px 16px;
+    border-bottom: 1px solid var(--line-1);
+    background: var(--white);
+  }
+  .el-dialog.ddl-related-dialog .el-dialog__title {
+    font-size: 14px;
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .el-dialog.ddl-related-dialog .el-dialog__headerbtn { top: 4px; right: 4px; width: 44px; height: 44px; }
+  .el-dialog.ddl-related-dialog .el-dialog__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 10px 14px 12px;
+  }
+  .el-dialog.ddl-related-dialog .el-dialog__footer {
+    flex: 0 0 auto;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line-1);
+    background: var(--white);
+  }
+  .el-dialog.ddl-related-dialog .el-dialog__footer .el-button + .el-button { margin-left: 8px; }
+
+  .ddl-related-dialog .rf-preview-body {
+    height: 100%;
+    min-height: 0;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .ddl-related-dialog .pdf-viewer { --pv-height: calc(100dvh - 230px) !important; }
+  .ddl-related-dialog .md-viewer { --mv-height: calc(100dvh - 230px) !important; }
+  .ddl-related-dialog .rf-preview-img { align-self: center; max-height: calc(100dvh - 200px); }
+  .ddl-related-dialog .rf-preview-docx,
+  .ddl-related-dialog .rf-preview-pptx,
+  .ddl-related-dialog .rf-preview-text { max-height: calc(100dvh - 200px); }
 }
 </style>
