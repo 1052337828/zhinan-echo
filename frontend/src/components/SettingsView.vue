@@ -261,11 +261,11 @@ const pwForm = ref({ old_password: '', new_password: '', confirm: '' })
 const pwLoading = ref(false)
 
 const themes = [
-  { key: 'echo', label: '二月兰', desc: '学府淡紫', sidebar: '#1F182D', canvas: '#F7F6FA', accent: '#6B469B' },
-  { key: 'light', label: '纯净白', desc: '极简灰白', sidebar: '#FFFFFF', canvas: '#F6F7F9', accent: '#272D38' },
-  { key: 'dark', label: '深邃黑', desc: '低噪暗色', sidebar: '#13101C', canvas: '#0E0C15', accent: '#B794E6' },
-  { key: 'summer', label: '暖阳杏', desc: '温润米纸', sidebar: '#2B1D16', canvas: '#FAF7F2', accent: '#C85D2B' },
-  { key: 'winter', label: '雪霁蓝', desc: '清朗冰灰', sidebar: '#162634', canvas: '#F4F7FA', accent: '#2B6B94' },
+  { key: 'echo', label: '二月兰', desc: '默认紫色', color: 'linear-gradient(135deg, #7B4B9A, #C9A8E0)' },
+  { key: 'light', label: '纯净白', desc: '简洁白底', color: 'linear-gradient(135deg, #F9FAFB, #D1D5DB)' },
+  { key: 'dark', label: '深邃黑', desc: '暗色护眼', color: 'linear-gradient(135deg, #1A1226, #4A3066)' },
+  { key: 'summer', label: '夏季暖阳', desc: '暖橙黄', color: 'linear-gradient(135deg, #E8743B, #FCE6C4)' },
+  { key: 'winter', label: '冬季雪花', desc: '冰蓝白', color: 'linear-gradient(135deg, #3A7CA5, #D4E7F2)' },
 ]
 
 // 立即应用主题（点击皮肤卡片后自动持久化，无需再点保存）
@@ -533,19 +533,14 @@ onNavigate('settings', (nav) => {
                 :aria-pressed="form.theme === th.key"
                 @click="selectTheme(th.key, th.label)"
               >
-                <span class="theme-preview" :style="{ background: th.canvas }">
-                  <span class="tp-side" :style="{ background: th.sidebar }"></span>
-                  <span class="tp-body">
-                    <span class="tp-bar" :style="{ background: th.accent }"></span>
-                    <span class="tp-line"></span>
-                    <span class="tp-line short"></span>
-                  </span>
-                </span>
+                <span class="theme-preview" :style="{ background: th.color }"></span>
                 <span class="theme-label">
                   <span>{{ th.label }}</span>
-                  <el-icon v-if="form.theme === th.key" class="theme-check" :size="13"><Check /></el-icon>
                 </span>
                 <span class="theme-desc">{{ th.desc }}</span>
+                <span v-if="form.theme === th.key" class="theme-check">
+                  <el-icon :size="13"><Check /></el-icon>
+                </span>
               </button>
             </div>
           </div>
@@ -965,65 +960,71 @@ onNavigate('settings', (nav) => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--white);
-  border: 1px solid var(--line-1);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   border-radius: var(--r-lg);
-  padding: 24px 28px 0;
+  box-shadow: var(--sh-card);
+  padding: 26px 32px 0;
   overflow: hidden;
 }
+body[data-theme="dark"] .settings-page {
+  background: rgba(30, 23, 48, 0.92);
+  border-color: rgba(201, 168, 224, 0.16);
+}
 .settings-header {
-  padding-bottom: 16px;
+  padding-bottom: 18px;
   border-bottom: 1px solid var(--line-1);
 }
 .settings-header h2 {
   margin: 0;
   color: var(--ink-1);
-  font-size: 19px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 800;
 }
-.settings-header p { margin: 3px 0 0; color: var(--ink-3); font-size: 12.5px; }
+.settings-header p { margin: 4px 0 0; color: var(--ink-3); font-size: 13px; }
 
 .settings-body {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 28px;
+  gap: 26px;
   overflow: hidden;
 }
 
 /* Tabs */
 .mobile-account { display: none; }
 .settings-tabs {
-  width: 150px;
+  width: 146px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding-top: 10px;
+  gap: 6px;
+  padding-top: 16px;
 }
 .stab {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-left: 2px solid transparent;
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 14px;
   color: var(--ink-2);
   cursor: pointer;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
-  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+  transition: all 0.2s;
 }
 .stab .el-icon { color: var(--ink-3); transition: color 0.15s; }
-.stab:hover { background: var(--brand-7); color: var(--ink-1); }
-.stab:hover .el-icon { color: var(--ink-2); }
+.stab:hover { background: var(--brand-6); color: var(--brand); }
+.stab:hover .el-icon { color: var(--brand); }
 .stab.active {
-  background: var(--brand-7);
-  border-left-color: var(--brand);
-  color: var(--brand);
+  background: var(--brand);
+  color: #FFFFFF;
   font-weight: 600;
+  box-shadow: 0 4px 12px rgba(123, 75, 154, 0.28);
 }
-.stab.active .el-icon { color: var(--brand); }
+.stab.active .el-icon { color: #FFFFFF; }
 
 /* Content */
 .settings-content {
@@ -1031,23 +1032,23 @@ onNavigate('settings', (nav) => {
   min-height: 0;
   overflow-y: auto;
   padding-right: 10px;
-  max-width: 760px;
+  max-width: 780px;
 }
-.panel { padding-bottom: 8px; }
+.panel { padding-bottom: 12px; }
 .section {
   padding: 20px 0;
   border-bottom: 1px solid var(--line-1);
 }
-.section:first-child { padding-top: 16px; }
+.section:first-child { padding-top: 18px; }
 .section:last-child { border-bottom: none; }
 .sec-title {
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 700;
   color: var(--ink-1);
   margin: 0 0 6px;
 }
 .sec-desc {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
   margin: 0 0 14px;
   line-height: 1.7;
@@ -1055,52 +1056,66 @@ onNavigate('settings', (nav) => {
 }
 .sec-desc:last-child { margin-bottom: 0; }
 
-/* Theme grid（带迷你工作台结构预览） */
+/* Theme grid（二月兰原版渐变色块卡片） */
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 14px;
 }
 .theme-card {
+  position: relative;
   display: block;
   width: 100%;
   margin: 0;
-  padding: 8px;
-  border-radius: var(--r-md);
-  background: var(--white);
-  border: 1px solid var(--line-1);
+  padding: 12px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 2px solid var(--brand-5);
   cursor: pointer;
   font-family: inherit;
-  transition: border-color 0.15s, background-color 0.15s;
-  text-align: left;
+  transition: all 0.2s;
+  text-align: center;
 }
-.theme-card:hover { border-color: var(--brand-4); }
-.theme-card.active { border-color: var(--brand); background: var(--brand-7); }
+body[data-theme="dark"] .theme-card {
+  background: rgba(46, 31, 68, 0.72);
+  border-color: rgba(201, 168, 224, 0.18);
+}
+.theme-card:hover { border-color: var(--brand-3); transform: translateY(-2px); }
+.theme-card.active {
+  border-color: var(--brand);
+  background: var(--brand-7);
+  box-shadow: 0 6px 18px rgba(123, 75, 154, 0.16);
+}
+body[data-theme="dark"] .theme-card.active {
+  background: rgba(74, 48, 102, 0.78);
+}
 .theme-preview {
-  display: flex;
+  display: block;
   width: 100%;
   height: 54px;
-  border-radius: var(--r-xs);
-  border: 1px solid var(--line-1);
-  margin-bottom: 8px;
-  overflow: hidden;
+  border-radius: 12px;
+  margin-bottom: 10px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.5);
 }
-.tp-side { width: 28%; height: 100%; flex-shrink: 0; }
-.tp-body { flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 5px; justify-content: center; }
-.tp-bar { width: 42%; height: 6px; border-radius: 3px; }
-.tp-line { width: 85%; height: 4px; border-radius: 2px; background: rgba(137, 129, 155, 0.25); }
-.tp-line.short { width: 58%; }
 .theme-label {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--ink-1);
-  font-size: 13px;
+  font-size: 14px;
 }
 .theme-card.active .theme-label { color: var(--brand); }
-.theme-check { color: var(--brand); }
-.theme-desc { display: block; font-size: 12px; color: var(--ink-3); margin-top: 1px; }
+.theme-check {
+  position: absolute; top: 8px; right: 8px;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--brand); color: #FFFFFF;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 2px 6px rgba(123, 75, 154, 0.3);
+}
+.theme-desc { display: block; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
 
 /* Switch & Form rows */
 .switch-row {
@@ -1280,7 +1295,7 @@ onNavigate('settings', (nav) => {
   margin-top: 4px;
   padding: 14px 0 20px;
   border-top: 1px solid var(--line-1);
-  background: var(--white);
+  background: transparent;
 }
 
 @media (max-width: 768px) {
@@ -1292,19 +1307,16 @@ onNavigate('settings', (nav) => {
   .settings-tabs {
     width: 100%;
     flex-direction: row;
-    gap: 4px;
+    gap: 6px;
     overflow-x: auto;
-    padding: 0 0 6px;
+    padding: 4px 0 8px;
     border-bottom: 1px solid var(--line-1);
   }
   .stab {
     flex-shrink: 0;
-    padding: 7px 10px;
-    border-left: none;
-    border-bottom: 2px solid transparent;
-    border-radius: var(--r-sm) var(--r-sm) 0 0;
+    padding: 8px 14px;
+    border-radius: var(--r-full);
   }
-  .stab.active { border-left-color: transparent; border-bottom-color: var(--brand); }
   .settings-content { padding-right: 0; max-width: none; }
   .section:first-child { padding-top: 12px; }
   .theme-grid { grid-template-columns: repeat(2, 1fr); }

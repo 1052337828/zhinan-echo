@@ -597,11 +597,15 @@ const previewKind = computed(() => {
 .cards { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .card-inner {
   background: var(--brand-7);
-  border-radius: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--line-1);
+  border-radius: 18px;
+  padding: 12px 15px;
+  border: 1px solid var(--brand-5);
   color: var(--ink-1);
   font-size: 13px;
+}
+body[data-theme="dark"] .card-inner {
+  background: rgba(26, 18, 38, 0.88);
+  border-color: rgba(201, 168, 224, 0.16);
 }
 .card-title {
   display: flex; align-items: center; gap: 6px;
@@ -758,8 +762,8 @@ body[data-theme="dark"] .brief-warn { color: #F593A3; }
 /* 确认卡片按钮 */
 .confirm-ops { display: flex; flex-wrap: wrap; gap: 8px; }
 .op-chip {
-  padding: 6px 13px; border-radius: var(--r-sm);
-  border: 1px solid var(--brand-4); background: var(--white); color: var(--brand);
+  padding: 6px 16px; border-radius: var(--r-full);
+  border: 1.5px solid var(--brand-4); background: var(--white); color: var(--brand);
   font-size: 13px; font-weight: 600; font-family: inherit;
   cursor: pointer; transition: all 0.15s;
 }
@@ -772,8 +776,8 @@ body[data-theme="dark"] .brief-warn { color: #F593A3; }
 .cand-list { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 .cand-row {
   display: flex; align-items: flex-start; gap: 8px;
-  padding: 8px 10px; border-radius: var(--r-sm);
-  background: var(--white); border: 1px solid var(--line-1);
+  padding: 10px 12px; border-radius: 16px;
+  background: var(--white); border: 1px solid var(--brand-5);
 }
 .cand-row.locked { opacity: 0.72; }
 .cand-check { margin-top: 6px; accent-color: var(--brand); cursor: pointer; }

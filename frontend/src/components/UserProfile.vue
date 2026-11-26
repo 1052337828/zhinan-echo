@@ -191,14 +191,15 @@ function doLogout() {
   cursor: pointer;
 }
 .avatar-circle {
-  width: 72px; height: 72px;
+  width: 78px; height: 78px;
   border-radius: 50%;
   margin: 0 auto 10px;
-  background: var(--brand);
+  background: linear-gradient(135deg, var(--brand-3), var(--brand));
   color: #fff;
-  font-size: 26px;
-  font-weight: 600;
+  font-size: 28px;
+  font-weight: 700;
   display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 6px 18px rgba(123, 75, 154, 0.25);
   overflow: hidden;
 }
 .avatar-circle img { width: 100%; height: 100%; object-fit: cover; }
