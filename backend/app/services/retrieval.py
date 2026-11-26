@@ -95,10 +95,13 @@ async def hybrid_search(
             docs_tokens.append(tokenize_for_local(c.text))
     bm25 = BM25(docs_tokens)
     q_tokens = _short_query_tokens(query)
+    # 只有真的命中了查询词的片段才有资格拿 BM25 的票：以前得分为 0 的片段也占满名额，
+    # 一个词都没对上的内容会挤掉真正相关的结果
     bm25_hits = sorted(
-        ((bm25.score(q_tokens, i), chunks[i].id) for i in range(len(chunks))),
+        (hit for hit in ((bm25.score(q_tokens, i), chunks[i].id) for i in range(len(chunks))) if hit[0] > 0),
         key=lambda x: -x[0],
     )[:bm25_recall]
+    bm_score = {cid: score for score, cid in bm25_hits}
 
     # ---- RRF 融合 ----
     rrf: dict[int, float] = {}
@@ -117,11 +120,20 @@ async def hybrid_search(
     for f in files:
         course_names[f.id] = f.course.name if f.course else "未分类"
 
+    # 来源多样性：能命中的资料不少于 3 份时，每份最多取 2 段，让回答能引用到更多份资料
+    ranked = sorted(rrf.items(), key=lambda x: -x[1])
+    distinct_files = len({chunk_by_id[cid].file_id for cid, _ in ranked if cid in chunk_by_id})
+    per_file: dict[int, int] = {}
     hits: list[SearchHit] = []
-    for cid, s in sorted(rrf.items(), key=lambda x: -x[1])[:top_k]:
+    for cid, s in ranked:
+        if len(hits) >= top_k:
+            break
         c = chunk_by_id.get(cid)
         if c is None:
             continue
+        if distinct_files >= 3 and per_file.get(c.file_id, 0) >= 2:
+            continue
+        per_file[c.file_id] = per_file.get(c.file_id, 0) + 1
         f = file_map.get(c.file_id)
         hits.append(SearchHit(
             chunk_id=cid, file_id=c.file_id,
@@ -130,7 +142,7 @@ async def hybrid_search(
             section=c.section or "", page=c.page or 1,
             text=c.text,
             vector_score=round(float(vec_score_map.get(cid, 0.0)), 4),
-            bm25_score=0.0, rrf_score=round(s, 6),
+            bm25_score=round(float(bm_score.get(cid, 0.0)), 4), rrf_score=round(s, 6),
         ))
     return hits
 

@@ -1,271 +1,249 @@
 # 🌸 知南 · Echo —— 学习 DDL 与资料管理智能体
 
 > **知南而行，必有回响。**
+> “华泰杯”人工智能创新实践大赛 · 校园生活赛道 · 命题四参赛作品（团队：知安星落）
 
-一个以**对话为核心入口**的学习管理智能体 Web 应用：学生通过自然语言完成资料整理、DDL 录入、语义检索、复习规划等全部操作；智能体听得懂、办得到、会主动提醒。
+一个以**自然语言对话为核心入口**的个人学习管理智能体 Web 应用：把群通知、课件讲义、作业截图交给它，它负责记下截止时间、整理归档资料、双路检索问答并标明原文出处、按考试日期排好间隔复习计划并在打卡后自动重排、截止前分档主动提醒；所有数据支持随时导出与日历订阅，**不填任何 API Key 也能通过本地规则模式开箱即用**。
 
 <p align="center">
-  <img src="frontend/public/logo.png" width="120" height="120" alt="知南·Echo Logo" style="border-radius: 50%;"/>
+  <img src="frontend/public/favicon.svg" width="120" height="120" alt="知南·Echo Logo"/>
 </p>
+
+📚 **配套文档**：[项目方案书](docs/方案书.md) · [技术文档](docs/技术文档.md) · [用例集](docs/用例集.md) · [合规说明](docs/合规说明.md) · [第三方组件与模型说明](docs/第三方组件与模型说明.md) · [答辩准备](docs/答辩准备.md) · [调研执行包](docs/调研执行包.md) · [浏览器划词扩展](extension/README.md)
 
 ---
 
-## ✨ 核心能力
+## ✨ 核心功能
 
-| 模块 | 能力 | 说明 |
-|------|------|------|
-| 🤖 智能体对话 | LangGraph 工具调用 | LLM 原生 function calling 自动决策调用哪个工具；无 API Key 时降级为规则模式 |
-| 📚 资料索引 | 多格式解析 + 在线预览 | PDF (pdf.js) / Word (mammoth.js) / PPT / 图片；支持上传、预览、下载、删除 |
-| 🔍 语义检索 (RAG) | 双路召回 + 引用溯源 | 向量检索 (BGE-M3) + BM25 关键词检索，RRF 融合重排，带 `[编号]` 引用 |
-| ⏰ DDL 规划 | 四种录入 + 看板 | 对话 / 截图 OCR / 粘贴文本 / 手动；列表视图 + 优先级矩阵；.ics 日历导出 |
-| 📈 复习规划 | 知识树 + 智能排期 | 自动提取知识树，按遗忘曲线排期，任务完成后自动重排；Markdown 导出 |
-| 🎨 主题系统 | 5 套主题切换 | 二月兰（默认）/ 纯白 / 深黑 / 夏季暖阳 / 冬季雪花 |
-| ⚙️ 系统设置 | per-user 配置 | 皮肤切换、下载路径、通知偏好、LLM API Key（每用户独立 LLM 配置） |
-| 👤 用户中心 | 资料管理 | 头像、昵称、密码修改、退出登录 |
+| 模块 | 核心能力 | 亮点与兜底设计 |
+|---|---|---|
+| 🤖 **智能体对话** | LangGraph ReAct 循环 + SSE 流式执行 | 模型自主决定调用 **16 个结构化工具**（含 `daily_briefing` 今日学业简报与过载预警），实时展示步骤并逐字流式输出；显式暂停/恢复实现**缺信息先问、指代不清先问、删除先确认**；单步超时 45s、整轮预算 120s、最多 12 步；模型不可用自动降级规则模式 |
+| ⏰ **DDL 规划与提醒** | 多通道录入 + 关联课件 + 过载预警 + 多端提醒 | 支持对话录入、粘贴通知「先预览编辑再确认入库」、**多模态视觉模型（VLM）识图提取群截图**（自动回退本地 PaddleOCR）、对话上传文件名 `ddl_hint` 一键入库、**Chrome 划词扩展（`extension/`）**；看板与提醒自动关联同课程相关课件一键预览；首页与对话实时检测多任务扎堆冲突；支持站内 4 档提醒 + 邮件 + **飞书/钉钉/企业微信/Server酱 Webhook 手机即时推送** |
+| 📚 **资料索引** | 本地多格式解析 + 自动标签 + 在线预览 | 支持 PDF / Word (`.docx`) / PPT (`.pptx`) / TXT / Markdown / 图片；演示账号内置原创真实多格式样例（3 页 PDF / DOCX / PPTX / MD）；全部在服务器本地解析，短时票据在线预览、查重、上传体积流式上限控制 |
+| 🔍 **混合检索 (RAG)** | 向量 + BM25 双路召回 + PDF 跳页溯源 | BGE-M3 向量（无 Key 时自动降级本地哈希向量）与自研中文二字组 BM25 做 RRF 融合；回答末尾附 `[1][2]` 来源卡片，**点击 PDF 引用弹窗直跳 `#page=N` 对应页码**，Word/PPT 支持弹窗查看解析全文 |
+| 📈 **复习规划** | 知识树提取 + 间隔重复 + 考试双向联动 | 基于课程资料构建知识树（无模型时降级章节树）；每个知识点安排 1 次新学 + 第 1/3/7 天间隔回顾，打卡后后续安排**自动重排**且不重复已完成预热；创建复习计划自动同步高优考试 DDL（防重），记考试 DDL 时若同课有资料主动提议建计划 |
+| 📦 **导出与日历订阅** | 多格式导出 + 手机日历自动同步 + 全量备份 | 支持导出 RFC 5545 标准 `.ics`、Excel 兼容 `.csv`（含 BOM）、Markdown、沙箱打印版 HTML；一键生成保密日历订阅链接同步手机/Outlook；支持无敏全量数据 `.zip` 导出与账号彻底注销 |
+| 🎨 **交互与主题** | 5 套主题 + 响应式适配 + 新手引导 | 二月兰（默认）/ 纯白 / 深黑 / 夏季暖阳 / 冬季雪花；适配桌面与手机（390×844）；首页展示今日学业简报 & 节奏预警；新账号三步上手指引；支持多行输入、流式停止与失败重试 |
 
-## 🏗️ 技术架构
+---
 
-```
-┌─────────────────────────────────────────────────┐
-│  前端 Vue 3 + TypeScript + Vite + Element Plus   │
-│  二月兰主题 · 5 套皮肤 · 对话气泡 + 结构化卡片    │
-│  mammoth.js (Word预览) · pdf.js (PDF预览)        │
-└──────────────────────┬──────────────────────────┘
-                       │ HTTP/JSON (JWT Auth)
-┌──────────────────────▼──────────────────────────┐
-│  后端 FastAPI (Python 3.12+)                     │
-│  ┌─────────────────────────────────────────────┐│
-│  │ 智能体层 LangGraph                           ││
-│  │ load_context → llm_decision ↔ tool_node → END││
-│  │ bind_tools() 原生 function calling           ││
-│  └─────────────────────────────────────────────┘│
-│  检索：向量(余弦) + BM25 双路召回 + RRF 重排      │
-│  解析：PyMuPDF / python-docx / python-pptx       │
-│  提醒：asyncio 后台扫描（7天/3天/1天/1小时分档）  │
-└──────┬───────────────────────┬──────────────────┘
-       │                       │
-  SQLite/PostgreSQL        本地向量库 (按用户隔离)
-  (零配置 / 一键切PG)     (可无缝切换 Milvus/Qdrant)
+## 🏗️ 系统架构
+
+```mermaid
+flowchart LR
+    FE["前端 Vue 3 + TS + Element Plus<br/>流式对话 · 看板 · 资料预览 · 复习计划"] -->|"HTTP / SSE (JWT & 短时票据)"| API["FastAPI 后端 (Python 3.10+)<br/>限流 · 安全头/CSP · 脱敏日志"]
+    API --> AG["LangGraph 智能体<br/>entry → load_context → llm_decision ⇄ tool_executor<br/>显式 pending_ask 暂停/恢复 · 规则模式自动降级"]
+    API --> SVC["业务服务层<br/>本地文档解析 · 双路 RAG · 间隔复习 · 分档提醒 · 导出/订阅"]
+    AG --> SVC
+    SVC --> DB[("SQLite WAL / PostgreSQL<br/>按 user_id 隔离 + checkpoints.db + 本地向量库")]
+    AG -.->|"可选 OpenAI 兼容协议"| LLM["DeepSeek / 用户自定义 LLM"]
+    SVC -.->|"可选"| EMB["BGE-M3 Embedding / SMTP"]
 ```
 
-### 技术栈
+> 完整模块说明、ER 数据模型、接口清单与状态机详述见 [技术文档](docs/技术文档.md)。
 
-| 层级 | 技术 | 说明 |
-|------|------|------|
-| **前端框架** | Vue 3 + TypeScript | Composition API，响应式组件 |
-| **UI 库** | Element Plus | 大圆角 + 玻璃态设计 |
-| **构建工具** | Vite | 快速 HMR 开发体验 |
-| **后端框架** | FastAPI | 异步 Python Web 框架 |
-| **智能体** | LangGraph + LangChain | StateGraph 编排，bind_tools 原生 tool calling |
-| **LLM** | DeepSeek (OpenAI 兼容协议) | 支持 per-user API Key 覆盖 |
-| **Embedding** | BGE-M3 (SiliconFlow) | 1024 维，中英双语 |
-| **数据库** | SQLite / PostgreSQL | 零配置 SQLite，可一键切 PG |
-| **向量库** | 本地轻量向量库 | 按用户隔离，JSON + 余弦检索 |
-| **文件预览** | pdf.js + mammoth.js | 浏览器端渲染，不依赖浏览器插件 |
-| **认证** | JWT | 无状态认证，Token Bearer |
+---
+
+## Windows 桌面版
+
+Windows 10 / 11 x64 可运行安装程序，或解压免安装版后双击 `知南·Echo.exe`。程序内置运行依赖，首次启动即可使用离线规则模式。在线模型可在系统设置中配置。
+
+资料、待办和设置保存在 `%LOCALAPPDATA%\ZhinanEcho\data`，安装和卸载会保留该目录。电脑上的应用运行期间可以使用本机日历订阅，手机可导入导出的 `.ics` 文件。
+
+重新构建时，准备 Node.js 22.13+、Python 3.12+、uv、curl 和 NSIS 3.13，在仓库根目录执行 `python desktop/build_windows.py`。产物写入 `dist/windows/`。构建脚本校验 Windows x64 运行时和锁定的 Python 依赖，可在 macOS 或 Windows 上组装安装包。发布未经商业签名的安装程序时，Windows 可能显示发布者提示。
 
 ## 🚀 快速开始
 
 ### 环境要求
 
-- Python 3.12+
-- Node.js 18+
-- npm 9+
+- **Python**：3.10 及以上（`backend/requirements.txt` 已按 Python 3.10 与 3.13 分别锁定精确依赖版本，线上服务器 3.10.12 与本地 3.13 均已验证兼容）
+- **Node.js**：22.13 及以上（推荐 22 LTS，npm 10+；旧版本无法构建前端与桌面包）
 
-### 1. 后端
+### 1. 克隆并安装依赖
+
+```bash
+# 后端依赖（建议使用虚拟环境）
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt  # 如需跑测试与评测，请安装 requirements-dev.txt
+
+# 前端依赖
+cd ../frontend
+npm install
+```
+
+### 2. 环境配置（可选）
+
+不配置 `.env` 也能直接启动，系统会自动运行在**本地规则模式 + 本地哈希向量**。如需接入大模型或自定义参数：
 
 ```bash
 cd backend
-pip install -r requirements.txt
-
-# 配置 LLM / Embedding（可选，不配也能跑，自动降级规则模式）
 cp .env.example .env
-# 编辑 .env 填入：
-#   LLM_API_KEY=sk-xxx        (DeepSeek API Key)
-#   EMBEDDING_API_KEY=sk-xxx  (SiliconFlow API Key)
-
-python run.py    # 启动于 http://127.0.0.1:8000
+# 按需编辑 backend/.env（切勿提交 .env 到 Git 仓库）
 ```
 
-### 2. 前端
+常用配置项（完整列表见 `backend/.env.example` 与 [技术文档 第 6 节](docs/技术文档.md#6-依赖环境与配置项)）：
+
+| 变量 | 说明 | 默认值 |
+|---|---|---|
+| `LLM_API_KEY` | 大模型 API Key（OpenAI 兼容，默认 DeepSeek） | 空（自动降级规则模式） |
+| `LLM_API_BASE` | 大模型接口地址 | `https://api.deepseek.com/v1` |
+| `LLM_MODEL` | 模型名称 | `deepseek-chat` |
+| `VISION_MODEL` / `VISION_API_KEY` | 多模态视觉识图模型（OpenAI Vision 兼容，群截图提取 DDL） | 空（自动回退本地 PaddleOCR） |
+| `EMBEDDING_API_KEY` | Embedding API Key（推荐 SiliconFlow `BAAI/bge-m3`） | 空（自动降级本地哈希向量） |
+| `DATABASE_URL` | 数据库连接串（可切 PostgreSQL） | `sqlite:///./data/zhinan.db` |
+| `JWT_SECRET` | JWT 签名密钥（≥32 字符） | 留空时自动生成 `0600` 随机密钥 |
+| `ENVIRONMENT` | 运行环境（`development` / `production`） | `development`（生产关闭 `/docs`） |
+| `MAX_UPLOAD_MB` | 单文件上传大小上限（MB） | `50` |
+
+> 每个登录用户也可在「系统设置 → 模型」中保存多套自定义 OpenAI 兼容服务商配置档（DeepSeek / 智谱 GLM / 阿里百炼 / 硅基流动 / Kimi / OpenRouter / 自定义中转站），一键调用 `/models` 拉取可用模型、按服务商指定视觉模型，并在对话页顶栏原地切换当前生效模型。
+
+### 3. 启动运行
+
+**方式 A：前后端分离开发模式**
 
 ```bash
-cd frontend
-npm install
-npm run dev      # 开发模式 http://localhost:5173（/api 代理到 8000）
+# 终端 1：启动后端（http://127.0.0.1:8000）
+cd backend && python run.py
+
+# 终端 2：启动前端（http://localhost:5173，自动代理 /api 到 8000）
+cd frontend && npm run dev
 ```
 
-### 3. 一体化部署（后端托管前端）
+**方式 B：一体化运行（后端托管前端构建产物）**
 
 ```bash
-cd frontend && npm run build        # 构建前端到 dist/
-cd ../backend && python run.py      # 后端直接托管前端
+cd frontend && npm run build
+cd ../backend && python run.py
 # 访问 http://127.0.0.1:8000
 ```
 
-### 4. 公网暴露（可选）
+**方式 C：Docker Compose 一键部署**
 
 ```bash
-# Cloudflare Tunnel（免费，无需注册）
-cloudflared tunnel --url http://localhost:8000
-# 得到 https://xxx.trycloudflare.com 公网地址
-```
-
-## 🐳 Docker 部署
-
-```bash
-cp backend/.env.example backend/.env   # 按需填写
+cp backend/.env.example backend/.env   # 按需编辑
 docker compose up -d --build
 # 访问 http://服务器IP/
 ```
 
-推荐配置：2 核 4G 起步（启用 OCR 建议 4 核 8G）。
+**方式 D：Linux 服务器部署（systemd + Nginx）**
 
-## 🔑 配置说明
-
-### `.env` 配置项
-
-| 变量 | 说明 | 默认值 | 必填 |
-|------|------|--------|------|
-| `LLM_API_KEY` | DeepSeek API Key | 空（降级规则模式） | 否 |
-| `LLM_API_BASE` | LLM API 地址 | `https://api.deepseek.com/v1` | 否 |
-| `LLM_MODEL` | 模型名 | `deepseek-chat` | 否 |
-| `EMBEDDING_API_KEY` | Embedding API Key | 空（降级 n-gram） | 否 |
-| `EMBEDDING_API_BASE` | Embedding API 地址 | `https://api.siliconflow.cn/v1` | 否 |
-| `EMBEDDING_MODEL` | Embedding 模型 | `BAAI/bge-m3` | 否 |
-| `DATABASE_URL` | 数据库连接 | `sqlite:///./data/zhinan.db` | 否 |
-| `JWT_SECRET` | JWT 密钥 | 开发默认值 | 生产必改 |
-| `SMTP_HOST` | 邮件服务器 | 空（不发邮件） | 否 |
-
-### Per-User LLM 配置
-
-每个用户可在「系统设置 → 智能化」中填写自己的 LLM API Key / Base / Model，覆盖系统默认配置。
-
-## 🎭 主题系统
-
-| 主题 | 代号 | 风格 |
-|------|------|------|
-| 二月兰 | `echo` | 深紫渐变侧边栏 + 紫色花瓣背景 |
-| 纯白 | `light` | 纯白简洁 + 浅灰侧边栏 |
-| 深黑 | `dark` | 深紫黑 + 暗色组件适配 |
-| 夏季暖阳 | `summer` | 暖橙渐变 + 太阳背景图 |
-| 冬季雪花 | `winter` | 冰蓝渐变 + 雪花背景图 |
-
-## 📁 项目结构
-
-```
-zhinan-echo/
-├── backend/
-│   ├── app/
-│   │   ├── agent/          # LangGraph 智能体
-│   │   │   ├── graph.py    # 主图：llm_decision ↔ tool_node 循环
-│   │   │   ├── tool_defs.py # 工具定义 + system prompt
-│   │   │   ├── tools.py    # 工具实现（DDL/RAG/文件/复习）
-│   │   │   └── state.py    # AgentState 状态定义
-│   │   ├── routers/        # API 路由
-│   │   │   ├── auth.py     # 登录/注册/JWT
-│   │   │   ├── chat.py     # 对话入口 + 会话历史
-│   │   │   ├── files.py    # 文件上传/预览/下载/删除
-│   │   │   ├── ddl.py      # DDL CRUD + OCR
-│   │   │   ├── review.py   # 复习计划 CRUD
-│   │   │   ├── export.py   # 导出 (.ics / CSV / Markdown)
-│   │   │   ├── user.py     # 用户资料/密码/设置
-│   │   │   └── misc.py     # 仪表盘/通知/课程
-│   │   ├── services/       # 业务服务
-│   │   │   ├── llm.py      # LLM 调用 (per-user 覆盖)
-│   │   │   ├── embedder.py # Embedding 服务
-│   │   │   ├── retrieval.py # RAG 双路召回
-│   │   │   ├── parser.py   # 文件解析
-│   │   │   ├── review.py   # 复习排期算法
-│   │   │   ├── reminders.py # 提醒服务
-│   │   │   └── exporter.py # 导出服务
-│   │   ├── config.py       # 全局配置
-│   │   ├── models.py       # 数据模型
-│   │   ├── schemas.py      # Pydantic 模型
-│   │   ├── security.py     # JWT 认证
-│   │   └── main.py         # FastAPI 入口
-│   ├── requirements.txt
-│   └── Dockerfile
-├── frontend/
-│   ├── src/
-│   │   ├── components/     # Vue 组件
-│   │   │   ├── ChatPanel.vue      # 对话面板
-│   │   │   ├── LibraryView.vue    # 资料索引
-│   │   │   ├── DdlBoard.vue       # DDL 看板
-│   │   │   ├── ReviewView.vue     # 复习计划
-│   │   │   ├── DashboardView.vue  # 首页仪表盘
-│   │   │   ├── SettingsView.vue   # 系统设置
-│   │   │   ├── UserProfile.vue    # 用户信息
-│   │   │   ├── EchoLogo.vue       # Logo 组件
-│   │   │   └── MessageCards.vue   # 消息卡片
-│   │   ├── views/
-│   │   │   ├── MainView.vue       # 主布局 + 侧边栏
-│   │   │   └── LoginView.vue      # 登录 + 介绍页
-│   │   ├── api.ts         # API 封装
-│   │   └── style.css      # 主题系统 CSS 变量
-│   ├── public/            # 静态资源（Logo/背景图）
-│   └── index.html
-├── deploy/                # 部署配置
-├── docker-compose.yml
-└── README.md
+```bash
+bash deploy_remote.sh
+# 启用 HTTPS 请参考 deploy/nginx-https.conf.example
 ```
 
-## 🧪 测试账号
+---
 
-| 账号 | 密码 | 场景 |
-|------|------|------|
-| `demo1` | `echo123456` | 完整演示库 |
-| `demo2` | `echo123456` | 部分课程 |
-| `demo3` | `echo123456` | 空白新用户 |
+## 🧪 内置演示账号
 
-首次启动自动初始化种子数据。
+首次启动会自动初始化 3 个演示账号（演示数据按启动当天日期动态生成，无需手工导入）：
+
+| 账号 | 密码 | 场景说明 |
+|---|---|---|
+| `demo1` | `echo123456` | 完整演示库（含课程、模拟课件资料、近期与今日待办） |
+| `demo2` | `echo123456` | 部分课程数据 |
+| `demo3` | `echo123456` | 空白新账号（展示首页三步上手引导） |
+
+---
 
 ## 💬 对话示例
 
-```
-用户：下周有哪些DDL？
-Echo：共 2 项待办，按时间排序：· 操作系统 实验3 …（附清单卡片）
+```text
+用户：下周五晚上 10 点交计算机网络实验报告，帮我记一下
+Echo：记好了 ✅「计算机网络实验报告」（计算机网络），截止时间已写入看板，
+      会提前 7 天 / 3 天 / 1 天 / 1 小时提醒你。（附「已加入看板」卡片，支持一键撤销）
 
-用户：帮我记一下，算法作业 8月20号晚上10点截止
-Echo：已记录 ✅「算法作业」截止：08月20日 22:00（6天后）
+用户：帮我记一下高数作业要交了
+Echo：好的，我先记着这条「高数作业」，不过还缺截止时间——它是几月几号、几点截止呢？
+用户：下周三下午 5 点
+Echo：记好了 ✅「高数作业」已加入看板。
 
 用户：二叉树有哪些遍历方式？
-Echo：（检索资料，给出带 [1][2] 来源引用的回答）
+Echo：（双路检索资料，给出先序/中序/后序/层序说明，并附可点击打开原文的 [1][2] 引用卡片）
 
-用户：我8月30号考数据结构，帮我生成复习计划
-Echo：「数据结构」复习计划已生成 ✅ 17 个知识点 / 9 天排期
+用户：把所有的待办任务都删掉
+Echo：删除后无法恢复：确定要删除全部待办任务吗？（附「确定删除 / 先不删」确认按钮，点后锁定）
 
-用户：我想上传课件
-Echo：（弹出文件选择器，上传后自动解析入库）
+用户：下个月 25 号考数据结构，帮我生成复习计划
+Echo：「数据结构」复习计划已生成 ✅ 提取知识树并完成每日间隔排期，打卡后自动重排。
 ```
 
-## ❓ FAQ
+---
 
-**Q：没有 LLM API Key 能用吗？**
-可以。系统自动降级为规则模式：意图识别走关键词，RAG 直接返回最相关片段，复习计划用章节结构建知识树。
+## ✅ 测试与智能体评测
 
-**Q：OCR 识别截图 DDL 失败？**
-安装 OCR 引擎：`pip install paddleocr paddlepaddle`（约 1GB）。不安装不影响其他功能。
+仓库内置覆盖前后端与智能体的完整自动化测试与评测套件（GitHub Actions CI 在 Python 3.10 / 3.13 与 Node 22 上自动执行）：
 
-**Q：如何切换 PostgreSQL？**
-`.env` 中设置 `DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/echo`，`pip install psycopg2-binary`。
+```bash
+# 1. 后端单元与接口测试（138 条，零模型调用）
+cd backend && python -m pytest -q
 
-**Q：其他电脑无法访问？**
-1. 服务器绑定 `0.0.0.0`（非 `127.0.0.1`）
-2. 放行防火墙 8000 端口
-3. 公共 WiFi（如 CMCC）有客户端隔离，用 Cloudflare Tunnel 穿透
+# 2. 智能体三层评测（在独立临时数据库运行，不碰真实数据）
+cd backend
+python -m evals.run_evals --mode mechanics         # 机制测试（48 条，零 API 调用）
+python -m evals.run_evals --mode rule              # 行为评测 · 规则降级模式（51 条，零 API 调用）
+python -m evals.run_evals --mode llm --verbose     # 行为评测 · LLM 模式（63 条，需配置 LLM Key）
+python -m evals.run_evals --mode all --label final # 全量运行并输出 evals/results/final.json
+
+# 3. 导出最新用例集文档
+python -m evals.export_cases --results evals/results/final.json --out ../docs/用例集.md
+
+# 4. 前端类型检查、单元测试与构建（108 条）
+cd frontend && npm run typecheck && npm test && npm run build
+```
+
+### 最近一次全量实测结果
+
+实测环境：模型 `deepseek-v4.1-flash-1017`（2026 年 11 月）；后端 Python 3.10.21 与 3.13.3 干净环境双版本复现。
+
+| 阶段 / 套件 | 机制测试 | 规则降级模式 | LLM 模式 | 平均调用 / 轮 | 平均耗时 / 轮 |
+|---|---|---|---|---|---|
+| 改造前基线（初期 71 条） | 6 / 28 | 12 / 20 | 10 / 23 | 3.2 次 | 6.9 秒 |
+| 改造后同集对比（71 条） | 28 / 28 | 20 / 20 | 23 / 23 | 2.2 次 | 3.6 秒 |
+| **最终扩充全集（162 条）** | **48 / 48** | **51 / 51**（正常 30 · 异常 7 · 边界 14） | **63 / 63**（正常 32 · 异常 15 · 边界 16） | **2.1 次** | **6.2 秒** |
+
+> 其余测试包括 **138 条后端测试**、**108 条前端单测**以及前端类型检查和构建，均已通过。界面优化版已在桌面和 390×844 窄屏走查，主要交互的复测结果记录在用例集。LLM 模式结果会随模型或实测时间波动。
+
+详细逐条用例见 **[docs/用例集.md](docs/用例集.md)**。
+
+---
+
+## 🔐 安全与合规概要
+
+- **数据隔离与认证**：全业务表按 `user_id` 隔离并逐接口校验归属；密码使用 PBKDF2-HMAC-SHA256（60 万次迭代）+ 计时对齐防用户名枚举；登录限流（按 IP + 用户名）与对话每小时限流；预览/下载采用 10 分钟单路径短时票据。
+- **Web 与智能体防线**：自定义模型地址严格防 SSRF 且严防系统 Key 外泄；前端 Markdown 先全量转义再渲染（93 条 XSS 回归测试）、Word 预览白名单 HTML 净化、全局 CSP 与安全响应头；资料路径导入目录白名单；防间接提示词注入与删除操作强制二次确认。
+- **用户数据自主权**：不收集姓名/学号/手机号；支持一键导出全部数据（`.zip`，不含密码哈希与 API Key）、清空对话记忆及验证密码后彻底注销账号。
+- **已知说明**：当前演示服务器仅有 IP、未配置 HTTPS 域名，试用时请勿上传真实高敏感隐私文件。完整说明见 **[docs/合规说明.md](docs/合规说明.md)**。
+
+---
+
+## ❓ 常见问题（FAQ）
+
+**Q：没有配置 LLM API Key 能正常使用吗？**
+可以。系统自动运行在规则降级模式：对话走意图分类与多轮追问衔接，资料检索使用本地哈希向量 + BM25，复习计划基于解析大纲生成章节知识树。
+
+**Q：截图识别 DDL 提示「服务器尚未启用视觉模型或本地文字识别引擎」？**
+截图识图支持两种零冲突方案：推荐在 `backend/.env` 中配置 OpenAI Vision 兼容的多模态模型（`VISION_MODEL` / `VISION_API_BASE` / `VISION_API_KEY`，如 Qwen-VL / GLM-4V），轻量免装大包；或安装本地 PaddleOCR（`pip install "paddleocr>=2.7" "paddlepaddle>=2.6"`）。两者均未配置时不影响粘贴通知提取、Chrome 划词扩展与对话记 DDL。
+
+**Q：如何安装 Chrome 浏览器划词收集扩展？**
+打开 Chrome / Edge 的 `chrome://extensions/` → 开启右上角「开发者模式」→ 点击「加载已解压的扩展程序」选择仓库中的 [`extension/`](extension/README.md) 目录即可在学习通/雨课堂等网页划词右键一键提取 DDL。
+
+**Q：为什么对话里「按路径导入本地文件」被拒绝？**
+为防止越权读取服务器任意文件，仅允许导入 `data/imports/`、`data/seed_files/`、项目「学习资料」目录及 `.env` 中 `IMPORT_DIRS` 显式放行的目录；其他文件请直接在「资料索引」上传。
+
+**Q：`data/checkpoints.db` 是什么？删了会丢历史聊天吗？**
+它保存 LangGraph 的多轮会话检查点状态，使智能体能接住上一轮追问。界面上显示的聊天记录存在主业务库 `zhinan.db` 中；删掉 `checkpoints.db` 不会丢失界面历史，下次对话会自动从数据库历史补齐上下文并重建检查点。
+
+**Q：如何从 SQLite 切换到 PostgreSQL？**
+安装驱动 `pip install psycopg2-binary`，在 `backend/.env` 中配置 `DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/zhinan` 重启即可，启动时会自动建表。
+
+---
 
 ## 📄 开源协议
 
-[MIT License](LICENSE) - 自由使用、修改、分发。
-
-## 📜 合规说明
-
-- 演示资料为模拟课程内容，不涉及真实课程版权
-- 用户数据按账号隔离，仅本人可见
-- LLM 调用仅发送文档片段，不含账号信息
-
----
+本项目基于 [MIT License](LICENSE) 开源；第三方开源组件与外部模型清单及许可详见 [docs/第三方组件与模型说明.md](docs/第三方组件与模型说明.md)。
 
 <p align="center">
   知南而行 · 必有回响 🌸

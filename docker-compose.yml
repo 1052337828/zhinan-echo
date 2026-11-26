@@ -1,12 +1,15 @@
 # ===== 知南·Echo · 一键部署 =====
 # 用法：
-#   cp backend/.env.example backend/.env && 填入 API Key（可选）
+#   cp backend/.env.example backend/.env     # 按需填写模型 Key（可以不填，对话自动进入规则模式）
 #   docker compose up -d --build
 # 访问：http://服务器IP/      （nginx 托管前端 + 反代 API）
 #
+# 配置都放在 backend/.env 里：compose 会把它注入成容器的环境变量。
+# 不设置 JWT_SECRET 时，应用首次启动会自动生成一把随机密钥并保存在数据卷里。
+#
 # 可选服务（报名表技术路线的生产配置）：
-#   PostgreSQL / MinIO —— demo 阶段默认使用内置 SQLite + 本地文件存储，零外部依赖；
-#   需要时取消下方注释，并在 .env 中设置 DATABASE_URL。
+#   PostgreSQL —— demo 阶段默认使用内置 SQLite + 本地文件存储，零外部依赖；
+#   需要时取消下方注释，并在 backend/.env 中设置 DATABASE_URL。
 
 services:
   backend:
@@ -15,16 +18,12 @@ services:
       dockerfile: backend/Dockerfile
     container_name: echo-backend
     restart: unless-stopped
+    env_file:
+      - path: backend/.env
+        required: false          # 没有这个文件也能启动（规则模式）
     environment:
-      - LLM_API_BASE=${LLM_API_BASE:-https://api.deepseek.com/v1}
-      - LLM_API_KEY=${LLM_API_KEY:-}
-      - LLM_MODEL=${LLM_MODEL:-deepseek-chat}
-      - EMBEDDING_API_BASE=${EMBEDDING_API_BASE:-https://api.siliconflow.cn/v1}
-      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
-      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-m3}
-      - JWT_SECRET=${JWT_SECRET:-change-me-in-production}
-      # 切换 PostgreSQL 时取消注释：
-      # - DATABASE_URL=postgresql+psycopg2://echo:echo@postgres:5432/echo
+      - TZ=Asia/Shanghai
+      - ENVIRONMENT=production
     volumes:
       - echo-data:/app/data
     expose:
@@ -51,17 +50,6 @@ services:
   #   volumes:
   #     - echo-pg:/var/lib/postgresql/data
 
-  # ---- 可选：对象存储（替代本地 uploads）----
-  # minio:
-  #   image: minio/minio
-  #   command: server /data --console-address ":9001"
-  #   environment:
-  #     MINIO_ROOT_USER: echo
-  #     MINIO_ROOT_PASSWORD: echo123456
-  #   volumes:
-  #     - echo-minio:/data
-
 volumes:
   echo-data:
   # echo-pg:
-  # echo-minio:

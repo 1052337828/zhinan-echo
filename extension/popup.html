@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>知南·Echo 划词提取</title>
+  <style>
+    :root {
+      --brand: #7B4B9A;
+      --brand-soft: #F7F2FA;
+      --brand-line: #E2D2EC;
+      --ink-1: #2F213D;
+      --ink-2: #5F4C70;
+      --ink-3: #8A7599;
+      --danger: #D94862;
+      --ok: #2E7D32;
+    }
+    * { box-sizing: border-box; }
+    body {
+      width: 390px;
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--ink-1);
+      background: linear-gradient(180deg, #FBF8FD, #FFFFFF);
+      font-size: 13px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--brand-line);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 15px; color: var(--brand); }
+    .user-pill { font-size: 11.5px; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+    .link-btn {
+      border: none; background: transparent; color: var(--brand); cursor: pointer;
+      font-size: 12px; font-weight: 600; padding: 0;
+    }
+    .link-btn:hover { text-decoration: underline; }
+    .card {
+      background: #fff; border: 1px solid var(--brand-line); border-radius: 12px;
+      padding: 12px; margin-bottom: 10px;
+    }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 8px 0 4px; }
+    label:first-child { margin-top: 0; }
+    input, textarea {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--brand-line); font: inherit; color: var(--ink-1);
+      outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--brand); }
+    textarea { resize: vertical; min-height: 82px; line-height: 1.5; }
+    .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+    .grow { flex: 1; }
+    .btn {
+      padding: 7px 14px; border-radius: 999px; border: 1px solid var(--brand-line);
+      background: var(--brand-soft); color: var(--brand); font: inherit; font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover:not(:disabled) { background: #EFE4F7; }
+    .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .btn.primary:hover:not(:disabled) { background: #673C84; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .msg { font-size: 12px; margin-top: 8px; line-height: 1.5; }
+    .msg.err { color: var(--danger); }
+    .msg.ok { color: var(--ok); }
+    .msg.hint { color: var(--ink-3); }
+    .cand-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; max-height: 220px; overflow-y: auto; }
+    .cand {
+      display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+      border-radius: 10px; background: var(--brand-soft); border: 1px solid var(--brand-line);
+    }
+    .cand.locked { opacity: .65; }
+    .cand-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .cand-head { display: flex; align-items: center; gap: 6px; }
+    .cand-input {
+      padding: 4px 7px; font-size: 12px; border-radius: 6px;
+      border: 1px solid var(--brand-line); background: #fff; color: var(--ink-1);
+    }
+    .cand-row-2 { display: grid; grid-template-columns: 1fr 1.2fr; gap: 6px; }
+    .cand-meta { font-size: 11.5px; color: var(--ink-3); }
+    .tag {
+      display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      margin-left: 4px;
+    }
+    .tag.ok { background: #E3F5E5; color: #2E7D32; }
+    .tag.warn { background: #FFF2DC; color: #A66500; }
+    .tag.bad { background: #FDE5EA; color: #B92B45; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">知南·Echo</div>
+    <div id="userBar" class="user-pill hidden">
+      <span id="userLabel"></span>
+      <button id="openWebBtn" class="link-btn" type="button">打开网页</button>
+      <button id="logoutBtn" class="link-btn" type="button">切换账号</button>
+    </div>
+  </div>
+
+  <!-- 登录与服务地址配置 -->
+  <section id="loginCard" class="card">
+    <label for="serverUrl">知南·Echo 服务地址</label>
+    <input id="serverUrl" type="url" placeholder="http://127.0.0.1:8000" />
+    <label for="username">用户名</label>
+    <input id="username" type="text" placeholder="例如 demo1" autocomplete="username" />
+    <label for="password">密码</label>
+    <input id="password" type="password" placeholder="输入账号密码" autocomplete="current-password" />
+    <div class="row">
+      <span class="msg hint grow">登录凭证仅保存在本机浏览器扩展存储中</span>
+      <button id="loginBtn" class="btn primary" type="button">登录连接</button>
+    </div>
+    <div id="loginMsg" class="msg"></div>
+  </section>
+
+  <!-- 划词提取与确认入库 -->
+  <section id="extractCard" class="card hidden">
+    <div class="row" style="margin-top:0; margin-bottom:6px">
+      <label for="noticeText" style="margin:0" class="grow">通知 / 作业原文</label>
+      <button id="grabSelBtn" class="link-btn" type="button">读取当前页选中文字</button>
+    </div>
+    <textarea id="noticeText" placeholder="在学习通、雨课堂或网页中划词右键「发送到知南·Echo」，或直接粘贴通知文字…"></textarea>
+    <div class="row">
+      <span class="msg hint grow">先预览识别结果，勾选确认后才会入库</span>
+      <button id="extractBtn" class="btn primary" type="button">识别截止任务</button>
+    </div>
+    <div id="extractMsg" class="msg"></div>
+    <div id="candList" class="cand-list"></div>
+    <div id="commitBar" class="row hidden">
+      <span id="checkedSummary" class="msg hint grow"></span>
+      <button id="commitBtn" class="btn primary" type="button">确认加入看板</button>
+    </div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

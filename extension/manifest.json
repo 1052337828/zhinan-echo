@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "知南·Echo 划词提取 DDL",
+  "version": "1.0.0",
+  "description": "在学习通、雨课堂、教务处或网页通知中选中文字，右键一键提取截止任务并同步至知南·Echo 看板。",
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://122.51.170.64/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "知南·Echo 划词提取 DDL",
+    "default_popup": "popup.html"
+  }
+}

@@ -1,23 +1,271 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import MessageCards from './MessageCards.vue'
 import EchoLogo from './EchoLogo.vue'
+import CourseSelect, { type CourseOption } from './CourseSelect.vue'
+import { onEchoEvent } from '../composables/useEvents'
+import { broadcast, navigate, onRefresh } from './echoBus'
+import { copyText, toPickerValue } from './viewUtils'
+import { exampleDdlText, exampleExamText } from '../utils/dates'
+import { renderMarkdown } from '../utils/md'
 
 const emit = defineEmits<{ (e: 'jump', v: string): void }>()
 
-interface Msg { role: string; content: string; cards: any[] }
+interface Step { name: string; label: string; phase: 'start' | 'done' | 'broken'; failed?: boolean }
+interface Msg {
+  role: string
+  content: string
+  cards: any[]
+  streaming?: boolean
+  steps?: Step[]
+  lead?: string[]
+  stopped?: boolean
+  failed?: boolean
+  retry?: string
+  answered?: string
+  savedNoteFileId?: number
+}
 const messages = ref<Msg[]>([])
 const input = ref('')
 const sending = ref(false)
 const sessionId = ref<number | null>(null)
 const sessions = ref<any[]>([])
 const listEl = ref<HTMLElement>()
-const dash = ref<any>({ today_ddl: [], week_ddl_count: 0, files_count: 0, reviews: [] })
+const dash = ref<any>({ today_ddl: [], overdue_ddl: [], overdue_count: 0, week_ddl_count: 0, files_count: 0, reviews: [] })
+const urgentDdlCount = computed(() => (dash.value.today_ddl?.length || 0) + (dash.value.overdue_ddl?.length || 0))
+
+async function refreshDash() {
+  try {
+    const d = await api.dashboard()
+    if (d) dash.value = { overdue_ddl: [], overdue_count: 0, ...d }
+  } catch { /* ignore */ }
+}
 const drawerOpen = ref(false)
 const uploading = ref(false)
+const ocrBusy = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
+const ocrInput = ref<HTMLInputElement | null>(null)
+const courses = ref<CourseOption[]>([])
+
+async function loadCourses() {
+  try {
+    const d = await api.courses()
+    courses.value = Array.isArray(d?.items) ? d.items : []
+  } catch { /* ignore */ }
+}
+
+// 助教回复一键存为课程 Markdown 笔记
+const noteOpen = ref(false)
+const noteSaving = ref(false)
+const noteTarget = ref<Msg | null>(null)
+const noteForm = ref({ title: '', course_id: null as number | null, doc_type: '笔记', content: '' })
+
+function canSaveAsNote(m: Msg): boolean {
+  if (m.role !== 'assistant' || m.streaming || m.failed) return false
+  const text = (m.content || '').trim()
+  if (!text || text === WELCOME.content.trim() || text.length < 24) return false
+  if ((m.cards || []).some(c => c?.type === 'ddl_candidates')) return false
+  return true
+}
+
+function guessNoteTitle(m: Msg, idx: number): string {
+  const heading = (m.content || '').match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim()
+  if (heading) return heading.slice(0, 48)
+  const prev = idx > 0 ? messages.value[idx - 1] : null
+  if (prev?.role === 'user' && prev.content) {
+    const q = prev.content.trim()
+    const quoted = q.match(/「([^」]{2,40})」/)?.[1]
+    if (quoted) return `${quoted}-精讲笔记`
+    return q.replace(/[？?！!。，,]+$/g, '').slice(0, 36)
+  }
+  return '学习助教笔记'
+}
+
+async function openSaveNote(m: Msg, idx: number) {
+  if (!courses.value.length) await loadCourses()
+  const prevText = idx > 0 && messages.value[idx - 1]?.role === 'user' ? messages.value[idx - 1].content : ''
+  const combined = `${prevText}\n${m.content || ''}`
+  const matched = courses.value.find(c => c.name && combined.includes(c.name))
+  noteTarget.value = m
+  noteForm.value = {
+    title: guessNoteTitle(m, idx),
+    course_id: matched ? matched.id : null,
+    doc_type: '笔记',
+    content: m.content || '',
+  }
+  noteOpen.value = true
+}
+
+function onNoteCourseCreated(c: CourseOption) {
+  if (!courses.value.some(x => x.id === c.id)) courses.value = [...courses.value, c]
+}
+
+async function saveAssistantNote() {
+  const title = noteForm.value.title.trim()
+  const content = noteForm.value.content.trim()
+  if (!title) return ElMessage.warning('请填写笔记标题')
+  if (!content) return ElMessage.warning('笔记内容不能为空')
+  noteSaving.value = true
+  try {
+    const res = await api.createNote({
+      title,
+      content,
+      course_id: noteForm.value.course_id,
+      doc_type: noteForm.value.doc_type || '笔记',
+    })
+    if (noteTarget.value && res?.file?.id) {
+      noteTarget.value.savedNoteFileId = res.file.id
+    }
+    noteOpen.value = false
+    ElMessage.success(`已存为课程笔记《${res?.file?.filename || title}》并建立索引`)
+    await refreshDash()
+    broadcast('files', 'ChatPanel')
+    broadcast('courses', 'ChatPanel')
+  } catch { /* api 层已提示 */ } finally {
+    noteSaving.value = false
+  }
+}
+
+async function copyReply(m: Msg) {
+  const ok = await copyText(m.content || '')
+  if (ok) ElMessage.success('已复制回复内容')
+}
+
+function pickOcrImage() {
+  ocrInput.value?.click()
+}
+
+function onOcrFileChange(e: Event) {
+  const t = e.target as HTMLInputElement
+  const f = t.files?.[0]
+  t.value = ''
+  if (f) extractScreenshot(f)
+}
+
+function onPaste(e: ClipboardEvent) {
+  if (sending.value || uploading.value || ocrBusy.value) return
+  const items = Array.from(e.clipboardData?.items || [])
+  for (const it of items) {
+    if (!it.type.startsWith('image/')) continue
+    const file = it.getAsFile()
+    if (file) {
+      e.preventDefault()
+      extractScreenshot(file)
+      return
+    }
+  }
+}
+
+async function extractScreenshot(file: File) {
+  const okImg = /^image\/(jpeg|png)$/i.test(file.type) || /\.(jpe?g|png)$/i.test(file.name)
+  if (!okImg) {
+    ElMessage.warning('截图识别目前支持 JPG / PNG 图片')
+    return
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    ElMessage.warning('图片请小于 10MB')
+    return
+  }
+  ocrBusy.value = true
+  const label = file.name && file.name !== 'image.png' ? file.name : '剪贴板截图'
+  messages.value.push({ role: 'user', content: `识图提取截止时间：${label}`, cards: [] })
+  scrollBottom(true)
+  const form = new FormData()
+  form.append('image', file)
+  try {
+    const d = await api.ocrDdlPreview(form)
+    const rawItems: any[] = Array.isArray(d?.items) ? d.items : []
+    if (rawItems.length) {
+      const items = rawItems.map(raw => {
+        const locked = !!(raw.invalid || raw.stale || raw.duplicate)
+        return reactive({
+          title: raw.title || '',
+          due_at: toPickerValue(raw.due_at).slice(0, 16),
+          detail: raw.detail || '',
+          priority: ['high', 'medium', 'low'].includes(raw.priority) ? raw.priority : 'medium',
+          course: raw.course || '',
+          source: 'ocr',
+          invalid: raw.invalid || '',
+          stale: !!raw.stale,
+          year_rolled: !!raw.year_rolled,
+          duplicate: !!raw.duplicate,
+          _locked: locked,
+          _checked: !locked && !raw.year_rolled,
+        })
+      })
+      messages.value.push({
+        role: 'assistant',
+        content: d?.message || `已从截图中识别到 ${items.length} 条截止任务，核对后即可一键加入 DDL 看板：`,
+        cards: [{ type: 'ddl_candidates', data: { items, engine: d?.engine || '' } }],
+      })
+    } else {
+      messages.value.push({
+        role: 'assistant',
+        content: d?.message || '这张截图里没有识别到包含截止日期的任务。你也可以直接复制群通知文字发给我，或前往「DDL看板 → 粘贴 / 识图」微调。',
+        cards: [],
+      })
+    }
+  } catch (err: any) {
+    messages.value.push({
+      role: 'assistant',
+      content: `${err?.message || '暂时无法识别这张截图。'}你可以直接把通知文字粘贴到输入框发送，或在「系统设置 → 模型」中配置支持视觉识图的模型。`,
+      cards: [],
+    })
+  } finally {
+    ocrBusy.value = false
+    scrollBottom(true)
+  }
+}
+const provState = ref<{
+  providers: Array<{ id: string; name: string; models: string[]; vision_model?: string }>
+  active_provider_id: string
+  effective_model: string
+  active_label: string
+  system_llm: { enabled: boolean; models: string[] }
+}>({
+  providers: [],
+  active_provider_id: '',
+  effective_model: '',
+  active_label: '',
+  system_llm: { enabled: false, models: [] },
+})
+
+const currentModelShort = computed(() => {
+  const s = provState.value
+  if (!s.active_label) return '切换模型'
+  if (s.active_provider_id) {
+    const p = s.providers.find(x => x.id === s.active_provider_id)
+    return s.effective_model ? `${p?.name || '自定义'} · ${s.effective_model}` : (p?.name || '自定义')
+  }
+  return s.effective_model || s.active_label
+})
+
+async function loadProviders() {
+  try {
+    const d = await api.providers()
+    if (d) provState.value = d
+  } catch { /* ignore */ }
+}
+
+async function onPickModel(cmd: string) {
+  if (cmd === '__manage__') {
+    navigate({ view: 'settings', tab: 'ai' })
+    return
+  }
+  try {
+    const parsed = JSON.parse(cmd)
+    const d = await api.activateProvider(parsed.pid || '', parsed.model || '')
+    provState.value = d
+    ElMessage.success(`已切换模型：${d.active_label}`)
+    broadcast('settings', 'ChatPanel')
+  } catch { /* api 层已提示 */ }
+}
+
+onRefresh('ChatPanel', ['settings'], loadProviders)
+onRefresh('ChatPanel', ['courses'], loadCourses)
+onRefresh('ChatPanel', ['ddl', 'files', 'review', 'courses'], refreshDash)
 
 const currentTitle = computed(() => {
   if (!sessionId.value) return '新对话'
@@ -27,19 +275,30 @@ const currentTitle = computed(() => {
 
 const WELCOME: Msg = {
   role: 'assistant',
-  content: '你好呀，我是知南·Echo\n你的学习我可以帮上忙——记 DDL、查资料、做复习计划，直接用一句话告诉我就好。',
+  content: '你好，我是知南·Echo。\n记 DDL、查课程资料、生成复习计划或粘贴群通知，都可以直接用一句话告诉我。',
   cards: [],
 }
 
 const suggestions = [
   '下周有哪些DDL？',
-  '帮我记一下：算法作业8月20号晚上10点截止',
+  exampleDdlText(),
   '二叉树有哪些遍历方式？',
-  '我8月30号考数据结构，帮我生成复习计划',
+  exampleExamText(),
 ]
 
-function scrollBottom() {
-  nextTick(() => { if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight })
+let stickToBottom = true
+function onScroll() {
+  const el = listEl.value
+  if (!el) return
+  stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90
+}
+function scrollBottom(force = false) {
+  if (!force && !stickToBottom) return
+  nextTick(() => {
+    const el = listEl.value
+    if (el) el.scrollTop = el.scrollHeight
+    stickToBottom = true
+  })
 }
 
 function formatTime(t: string) {
@@ -63,7 +322,15 @@ async function openSession(s: any) {
   sessionId.value = s.id
   try {
     const msgs = await api.chatMessages(s.id)
-    messages.value = (msgs || []).map((m: any) => ({ role: m.role, content: m.content, cards: m.cards || [] }))
+    messages.value = (msgs || []).map((m: any, i: number) => {
+      const msg: Msg = { role: m.role, content: m.content, cards: m.cards || [] }
+      const confirm = (m.cards || []).find((c: any) => c?.type === 'confirm')
+      const next = msgs[i + 1]
+      if (confirm?.data?.options?.length && next?.role === 'user' && confirm.data.options.includes(next.content)) {
+        msg.answered = next.content
+      }
+      return msg
+    })
   } catch {
     messages.value = [{ ...WELCOME }]
   }
@@ -76,28 +343,131 @@ function newSession() {
   messages.value = [{ ...WELCOME }]
 }
 
-async function send(text?: string) {
-  const msg = (text ?? input.value).trim()
-  if (!msg || sending.value) return
-  input.value = ''
-  messages.value.push({ role: 'user', content: msg, cards: [] })
-  sending.value = true
-  scrollBottom()
-  try {
-    const d = await api.chat(msg, sessionId.value)
-    sessionId.value = d.session_id
-    messages.value.push({ role: 'assistant', content: d.reply, cards: d.cards || [] })
-    dash.value = await api.dashboard()
-    loadSessions()
-  } catch {
-    messages.value.push({ role: 'assistant', content: '请求失败了 😥 请稍后再试一次。', cards: [] })
-  } finally {
-    sending.value = false
-    scrollBottom()
+function handleEvent(ev: any, live: Msg) {
+  switch (ev.type) {
+    case 'meta':
+      pendingSessionId = ev.session_id
+      break
+    case 'token':
+      live.content += ev.text
+      scrollBottom()
+      break
+    case 'step':
+      if (ev.phase === 'start') {
+        if (live.content) { (live.lead ||= []).push(live.content); live.content = '' }
+        ;(live.steps ||= []).push({ name: ev.name, label: ev.label, phase: 'start' })
+      } else {
+        const open = [...(live.steps || [])].reverse().find(s => s.name === ev.name && s.phase === 'start')
+        if (open) {
+          open.phase = 'done'
+          open.failed = /未成功/.test(ev.label || '')
+          if (ev.label) open.label = ev.label
+        }
+      }
+      scrollBottom()
+      break
+    case 'cards':
+      live.cards = ev.cards || []
+      scrollBottom()
+      break
+    case 'confirm':
+      live.content = ev.question
+      live.cards = [{ type: 'confirm', data: { question: ev.question, options: ev.options || [] } }]
+      scrollBottom()
+      break
+    case 'done':
+      live.content = ev.reply
+      live.cards = ev.cards?.length ? ev.cards : live.cards
+      break
+    case 'error':
+      live.content = ev.message
+      live.failed = true
+      break
   }
 }
 
-// ============ 直接上传文件（不走 AI，避免 DSML 工具调用标记泄露） ============
+let currentAbort: AbortController | null = null
+function stopSending() {
+  currentAbort?.abort()
+}
+function closeOpenSteps(live: Msg, broken: boolean) {
+  for (const st of live.steps || []) {
+    if (st.phase === 'start') st.phase = broken ? 'broken' : 'done'
+  }
+}
+
+let pendingSessionId: number | null = null
+
+async function send(text?: string) {
+  const msg = (text ?? input.value).trim()
+  if (!msg) return
+  if (sending.value) {
+    ElMessage.info('上一句还在处理，稍等一下，或者点右侧的停止按钮')
+    return
+  }
+  input.value = ''
+  if (inputEl.value) inputEl.value.style.height = 'auto'
+  messages.value.push({ role: 'user', content: msg, cards: [] })
+  sending.value = true
+  const live = reactive<Msg>({ role: 'assistant', content: '', cards: [], steps: [], lead: [], streaming: true, retry: msg })
+  messages.value.push(live)
+  pendingSessionId = null
+  scrollBottom(true)
+  currentAbort = new AbortController()
+  let finished = false
+  try {
+    await api.chatStream(msg, sessionId.value, ev => {
+      handleEvent(ev, live)
+      if (ev.type === 'done') finished = true
+    }, currentAbort.signal)
+    if (!finished) throw new Error('stream ended without done')
+  } catch {
+    if (currentAbort.signal.aborted) {
+      live.stopped = true
+    } else if (!live.content && !live.steps!.length && !live.cards.length) {
+      try {
+        const d = await api.chat(msg, sessionId.value)
+        live.content = d.reply
+        live.cards = d.cards || []
+        pendingSessionId = d.session_id
+      } catch {
+        live.content = '请求失败了，请稍后再试一次。'
+        live.failed = true
+      }
+    } else {
+      live.failed = true
+      live.content = live.content
+        ? live.content + '\n\n> 连接中断了，上面的内容可能不完整。'
+        : '连接中断了，刚才的操作可能已经完成，可以到看板里确认一下。'
+    }
+  } finally {
+    if (!finished && !live.stopped) closeOpenSteps(live, true)
+    else closeOpenSteps(live, false)
+    live.streaming = false
+    if (pendingSessionId) sessionId.value = pendingSessionId
+    sending.value = false
+    currentAbort = null
+    scrollBottom()
+    await refreshDash()
+    loadSessions()
+    if ((live.steps && live.steps.length) || (live.cards && live.cards.length)) {
+      broadcast('all', 'ChatPanel')
+    }
+  }
+}
+
+async function deleteSession(s: any) {
+  try {
+    await ElMessageBox.confirm(`删除对话「${s.title || '未命名对话'}」？智能体对这段对话的记忆也会一起删除。`, '删除对话',
+                               { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    await api.deleteChatSession(s.id)
+    if (s.id === sessionId.value) newSession()
+    await loadSessions()
+  } catch { /* api 层已提示 */ }
+}
+
 async function pickAndUpload() {
   fileInput.value?.click()
 }
@@ -108,7 +478,6 @@ async function onFileChange(e: Event) {
   const list = Array.from(t.files)
   t.value = ''
   uploading.value = true
-  // 先在对话里插入一条「用户上传了 X 个文件」的轻量提示
   const names = list.map(f => f.name).join('、')
   messages.value.push({
     role: 'user', content: `上传文件：${names}`, cards: [],
@@ -119,33 +488,43 @@ async function onFileChange(e: Event) {
   try {
     const d = await api.upload('/api/files/upload', form)
     const okFiles: any[] = []
+    const hintCards: any[] = []
     d.results.forEach((r: any) => {
-      if (r.ok) okFiles.push(r.file)
-      else ElMessage.error(`「${r.filename}」：${r.error}`)
+      if (r.ok) {
+        okFiles.push(r.file)
+        if (r.ddl_hint) {
+          hintCards.push({ type: 'ddl_hint', data: { ...r.ddl_hint, filename: r.filename } })
+        }
+      } else ElMessage.error(`「${r.filename}」：${r.error}`)
     })
     if (okFiles.length) {
-      ElMessage.success(`已入库 ${okFiles.length} 份资料 ✅`)
+      ElMessage.success(`已入库 ${okFiles.length} 份资料`)
       messages.value.push({
         role: 'assistant',
-        content: `已入库 ${okFiles.length} 份资料 📚 已自动解析全文、打标签、建立语义索引。`
-          + `下面是这次上传的文件，可以预览或下载：`,
-        cards: [{ type: 'files', data: { items: okFiles.map(f => ({
-          id: f.id, filename: f.filename, course: f.course,
-          file_type: f.file_type, chunks: f.chunk_count,
-        })) } }],
+        content: `已入库 ${okFiles.length} 份资料，已自动解析全文、打标签并建立语义索引。`
+          + (hintCards.length ? '文件名中还识别到了截止时间，可一键加入 DDL 看板：' : '下面是本次入库的资料，可直接预览或下载：'),
+        cards: [
+          { type: 'files', data: { items: okFiles.map(f => ({
+            id: f.id, filename: f.filename, course: f.course,
+            file_type: f.file_type, chunks: f.chunk_count,
+          })) } },
+          ...hintCards,
+        ],
       })
-      dash.value = await api.dashboard()
+      await refreshDash()
+      broadcast('files', 'ChatPanel')
+      broadcast('courses', 'ChatPanel')
     } else {
       messages.value.push({
         role: 'assistant',
-        content: '这次没有文件成功入库 😥 可以换一份支持的格式（PDF/Word/PPT/TXT/Markdown/图片）再试。',
+        content: '这次没有文件成功入库，请换一份支持的格式（PDF / Word / PPT / TXT / Markdown / 图片）再试。',
         cards: [],
       })
     }
   } catch {
     messages.value.push({
       role: 'assistant',
-      content: '上传失败了 😥 请稍后再试，或改用「资料库」面板的拖拽上传。',
+      content: '上传失败了，请稍后再试，或改用「资料索引」面板拖拽上传。',
       cards: [],
     })
   } finally {
@@ -154,162 +533,330 @@ async function onFileChange(e: Event) {
   }
 }
 
-// MessageCards 上传成功后回写一条 assistant 消息
 function onCardsUploaded(files: any[]) {
   if (!files.length) return
+  const hintCards = files
+    .filter(f => f?.ddl_hint)
+    .map(f => ({ type: 'ddl_hint', data: { ...f.ddl_hint, filename: f.filename } }))
   messages.value.push({
     role: 'assistant',
-    content: `已入库 ${files.length} 份资料 📚 已自动解析全文、打标签、建立语义索引。`,
-    cards: [{ type: 'files', data: { items: files.map(f => ({
-      id: f.id, filename: f.filename, course: f.course,
-      file_type: f.file_type, chunks: f.chunk_count,
-    })) } }],
+    content: `已入库 ${files.length} 份资料，已自动解析全文、打标签并建立语义索引。`
+      + (hintCards.length ? '文件名中还识别到了截止时间，可一键加入看板：' : ''),
+    cards: [
+      { type: 'files', data: { items: files.map(f => ({
+        id: f.id, filename: f.filename, course: f.course,
+        file_type: f.file_type, chunks: f.chunk_count,
+      })) } },
+      ...hintCards,
+    ],
   })
   scrollBottom()
+  refreshDash()
+  broadcast('files', 'ChatPanel')
+  broadcast('courses', 'ChatPanel')
 }
+
+const inputEl = ref<HTMLTextAreaElement | null>(null)
+
+function autoGrow() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 168) + 'px'
+}
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    send()
+  }
+}
+function retry(m: Msg) {
+  if (!m.retry) return
+  const i = messages.value.indexOf(m)
+  if (i >= 0) messages.value.splice(Math.max(i - 1, 0), i > 0 ? 2 : 1)
+  send(m.retry)
+}
+onEchoEvent<string | { text?: string; autoSend?: boolean }>('echo:prefill', (payload) => {
+  const t = typeof payload === 'string' ? payload : payload?.text
+  const auto = typeof payload === 'object' && !!payload?.autoSend
+  if (!t) return
+  if (auto) {
+    if (sending.value) {
+      input.value = t
+      autoGrow()
+      inputEl.value?.focus()
+      ElMessage.info('上一轮还在回复，已帮你把问题填入输入框')
+    } else {
+      send(t)
+    }
+    return
+  }
+  input.value = t
+  autoGrow()
+  inputEl.value?.focus()
+})
 
 onMounted(async () => {
   messages.value = [{ ...WELCOME }]
   loadSessions()
-  try { dash.value = await api.dashboard() } catch { /* ignore */ }
-  scrollBottom()
+  loadProviders()
+  loadCourses()
+  refreshDash()
+  scrollBottom(true)
 })
 </script>
 
 <template>
   <div class="chat-wrap">
-
     <!-- ========== 会话工具条 ========== -->
-    <div class="session-bar">
+    <header class="session-bar surface-solid">
       <button class="sess-btn new" @click="newSession" :disabled="sending" title="开始新对话">
-        <el-icon :size="16"><Plus /></el-icon>
+        <el-icon :size="15"><Plus /></el-icon>
         <span>新对话</span>
       </button>
+
       <div class="sess-title" :title="currentTitle">{{ currentTitle }}</div>
+
+      <div class="context-pills desktop-only">
+        <button type="button" class="ctx-pill" @click="emit('jump', 'ddl')" title="查看 DDL 看板">
+          <span class="ctx-dot" :class="{ hot: urgentDdlCount > 0 }"></span>
+          <span>{{ dash.overdue_count > 0 ? `临期/逾期 ${urgentDdlCount} DDL` : `今日 ${dash.today_ddl.length} DDL` }}</span>
+        </button>
+        <button type="button" class="ctx-pill" @click="emit('jump', 'library')" title="查看资料库">
+          <span>{{ dash.files_count }} 份资料</span>
+        </button>
+      </div>
+
+      <el-dropdown trigger="click" placement="bottom-end" @command="onPickModel">
+        <button class="sess-btn model-pill" type="button" :title="`当前模型：${provState.active_label || '系统默认'}（点击切换）`">
+          <el-icon :size="14" class="mp-ico"><Cpu /></el-icon>
+          <span class="mp-text">{{ currentModelShort }}</span>
+          <el-icon :size="12"><ArrowDown /></el-icon>
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu class="model-menu">
+            <el-dropdown-item disabled class="mm-group">系统默认通道</el-dropdown-item>
+            <el-dropdown-item
+              v-for="m in (provState.system_llm.models.length ? provState.system_llm.models : ['自动'])"
+              :key="'sys-' + m"
+              :command="JSON.stringify({ pid: '', model: provState.system_llm.models.length ? m : '' })"
+            >
+              <span class="mm-item" :class="{ on: !provState.active_provider_id && (!provState.system_llm.models.length || provState.effective_model === m) }">
+                {{ !provState.active_provider_id && (!provState.system_llm.models.length || provState.effective_model === m) ? '✓ ' : '' }}{{ m }}
+              </span>
+            </el-dropdown-item>
+            <template v-for="p in provState.providers" :key="p.id">
+              <el-dropdown-item disabled divided class="mm-group">{{ p.name }}</el-dropdown-item>
+              <el-dropdown-item
+                v-for="m in p.models"
+                :key="p.id + '-' + m"
+                :command="JSON.stringify({ pid: p.id, model: m })"
+              >
+                <span class="mm-item" :class="{ on: provState.active_provider_id === p.id && provState.effective_model === m }">
+                  {{ provState.active_provider_id === p.id && provState.effective_model === m ? '✓ ' : '' }}{{ m }}
+                </span>
+              </el-dropdown-item>
+            </template>
+            <el-dropdown-item divided command="__manage__">
+              <el-icon :size="14"><Setting /></el-icon>
+              <span>管理模型接口与 Key…</span>
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+
       <button class="sess-btn hist" @click="drawerOpen = true" title="历史会话">
-        <el-icon :size="16"><Clock /></el-icon>
+        <el-icon :size="15"><Clock /></el-icon>
         <span>历史</span>
       </button>
-    </div>
+    </header>
 
     <!-- ========== 历史会话抽屉 ========== -->
     <el-drawer v-model="drawerOpen" title="历史会话" direction="ltr" size="320px" :with-header="true">
       <div class="drawer-sessions">
-        <div v-if="!sessions.length" class="empty-tip">还没有历史会话，发一条消息开始吧 🌿</div>
-        <div v-for="s in sessions" :key="s.id"
-             class="session-item" :class="{ active: s.id === sessionId }"
-             @click="openSession(s); drawerOpen = false">
+        <div v-if="!sessions.length" class="empty-tip">还没有历史会话，发一条消息开始吧</div>
+        <div
+          v-for="s in sessions"
+          :key="s.id"
+          class="session-item"
+          :class="{ active: s.id === sessionId }"
+          @click="openSession(s); drawerOpen = false"
+        >
           <div class="s-icon"><el-icon :size="15"><ChatDotRound /></el-icon></div>
           <div class="s-main">
             <div class="s-title">{{ s.title || '未命名对话' }}</div>
             <div class="s-time">{{ formatTime(s.created_at || s.updated_at) }}</div>
           </div>
+          <button class="s-del" title="删除对话" aria-label="删除对话" @click.stop="deleteSession(s)">
+            <el-icon :size="14"><Delete /></el-icon>
+          </button>
           <el-icon v-if="s.id === sessionId" class="s-check" :size="14"><Check /></el-icon>
         </div>
       </div>
     </el-drawer>
 
-    <!-- ========== 快捷数据卡片（顶部） ========== -->
-    <div class="stats-row">
-      <!-- 今日DDL -->
-      <div class="stat-card" @click="emit('jump', 'ddl')">
-        <div class="stat-icon" :class="dash.today_ddl.length ? 'urgent' : ''">
-          <el-icon :size="18"><List /></el-icon>
+    <!-- ========== 阅读区 ========== -->
+    <div class="chat-stage">
+      <div class="msg-list" ref="listEl" @scroll.passive="onScroll">
+        <div class="msg-col">
+          <div v-for="(m, i) in messages" :key="i" class="msg-row" :class="m.role">
+            <div v-if="m.role === 'assistant'" class="avatar agent">
+              <EchoLogo :size="24" />
+            </div>
+            <div class="bubble" :class="m.role">
+              <div v-for="(t, k) in m.lead || []" :key="'lead' + k" class="bubble-lead">{{ t }}</div>
+
+              <div v-if="m.steps?.length" class="steps">
+                <div
+                  v-for="(st, k) in m.steps"
+                  :key="k"
+                  class="step"
+                  :class="[st.phase, { failed: st.failed || st.phase === 'broken' }]"
+                >
+                  <span class="step-mark">
+                    <el-icon v-if="st.phase === 'start'" class="is-loading" :size="11"><Loading /></el-icon>
+                    <el-icon v-else-if="st.failed || st.phase === 'broken'" :size="11"><CloseBold /></el-icon>
+                    <el-icon v-else :size="11"><Check /></el-icon>
+                  </span>
+                  <span>{{ st.phase === 'start' ? `正在${st.label}…` : st.phase === 'broken' ? `${st.label}（已中断）` : st.label }}</span>
+                </div>
+              </div>
+
+              <div v-if="m.content && m.role === 'user'" class="bubble-text">{{ m.content }}</div>
+              <div v-else-if="m.content" class="bubble-text md" v-html="renderMarkdown(m.content, !!m.streaming)"></div>
+              <div v-else-if="m.streaming && !m.steps?.length" class="bubble-text typing">
+                正在思考<span class="dots"><i></i><i></i><i></i></span>
+              </div>
+
+              <MessageCards
+                v-if="m.cards?.length"
+                :cards="m.cards"
+                :answered="m.answered"
+                @jump="emit('jump', $event)"
+                @send="send($event)"
+                @uploaded="onCardsUploaded"
+              />
+
+              <div v-if="m.stopped" class="bubble-note">已停止，已完成的部分会保留。</div>
+              <div v-else-if="m.failed && !m.streaming" class="bubble-note failed">
+                <span>这一轮没有完成</span>
+                <button v-if="m.retry" class="retry-btn" @click="retry(m)">重试</button>
+              </div>
+              <div v-if="canSaveAsNote(m)" class="msg-ops">
+                <button type="button" class="msg-op-btn" @click="copyReply(m)">复制</button>
+                <button
+                  v-if="m.savedNoteFileId"
+                  type="button"
+                  class="msg-op-btn saved"
+                  @click="navigate({ view: 'library', fileId: m.savedNoteFileId })"
+                >已存笔记 · 查看</button>
+                <button
+                  v-else
+                  type="button"
+                  class="msg-op-btn"
+                  @click="openSaveNote(m, i)"
+                >存为课程笔记</button>
+              </div>
+            </div>
+            <div v-if="m.role === 'user'" class="avatar user">我</div>
+          </div>
+
+          <div v-if="uploading || ocrBusy" class="msg-row assistant">
+            <div class="avatar agent"><EchoLogo :size="24" /></div>
+            <div class="bubble assistant typing">
+              {{ ocrBusy ? '正在识别截图中的截止时间' : '正在上传并解析入库' }}<span class="dots"><i></i><i></i><i></i></span>
+            </div>
+          </div>
+
+          <!-- 初始推荐问题 -->
+          <div class="suggest-row" v-if="messages.length <= 2">
+            <button v-for="s in suggestions" :key="s" type="button" class="suggest-chip" @click="send(s)">
+              <span class="q-text">{{ s }}</span>
+              <el-icon :size="13" class="q-arrow"><ArrowRight /></el-icon>
+            </button>
+          </div>
         </div>
-        <div class="stat-main">
-          <div class="stat-num">{{ dash.today_ddl.length }}</div>
-          <div class="stat-label">今日DDL</div>
-        </div>
-        <div class="stat-sub">本周还有 {{ dash.week_ddl_count }} 项</div>
       </div>
 
-      <!-- 复习进度 cards -->
-      <div class="stat-card" v-for="r in dash.reviews.slice(0, 2)" :key="r.exam_id" @click="emit('jump', 'review')">
-        <div class="stat-icon progress">
-          <el-icon :size="18"><Medal /></el-icon>
+      <!-- ========== 底部输入区 ========== -->
+      <div class="input-wrap">
+        <div class="input-bar">
+          <button class="upload-btn" :disabled="sending || uploading || ocrBusy" @click="pickAndUpload" title="上传课件">
+            <el-icon :size="16"><Paperclip /></el-icon>
+            <span class="upload-label">上传课件</span>
+          </button>
+          <button class="upload-btn" :disabled="sending || uploading || ocrBusy" @click="pickOcrImage" title="上传或直接 Ctrl/⌘+V 粘贴群通知截图提取 DDL">
+            <el-icon :size="16"><Picture /></el-icon>
+            <span class="upload-label">识图提DDL</span>
+          </button>
+          <input
+            ref="fileInput"
+            type="file"
+            multiple
+            hidden
+            accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.markdown,.text,.jpg,.jpeg,.png"
+            @change="onFileChange"
+          />
+          <input
+            ref="ocrInput"
+            type="file"
+            hidden
+            accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+            @change="onOcrFileChange"
+          />
+          <textarea
+            ref="inputEl"
+            v-model="input"
+            class="chat-input"
+            rows="1"
+            placeholder="一句话记 DDL、问课件内容，或直接 Ctrl/⌘+V 粘贴群通知截图"
+            @keydown="onKeydown"
+            @input="autoGrow"
+            @paste="onPaste"
+          ></textarea>
+          <button v-if="sending" class="send-btn stop" @click="stopSending" aria-label="停止" title="停止本轮">
+            <svg viewBox="0 0 24 24" width="16" height="16"><rect x="6" y="6" width="12" height="12" rx="2" fill="#fff" /></svg>
+          </button>
+          <button v-else class="send-btn" :disabled="uploading || ocrBusy || !input.trim()" @click="send()" aria-label="发送" title="发送">
+            <el-icon :size="16"><Top /></el-icon>
+          </button>
         </div>
-        <div class="stat-main">
-          <div class="stat-num">{{ r.percent }}%</div>
-          <div class="stat-label">{{ r.course_name }}</div>
-        </div>
-        <div class="stat-sub">{{ r.days_to_exam }} 天后考试</div>
-      </div>
-
-      <!-- 资料数 -->
-      <div class="stat-card" @click="emit('jump', 'library')">
-        <div class="stat-icon lib">
-          <el-icon :size="18"><FolderOpened /></el-icon>
-        </div>
-        <div class="stat-main">
-          <div class="stat-num">{{ dash.files_count }}</div>
-          <div class="stat-label">近期资料</div>
-        </div>
-        <div class="stat-sub">随时问我内容</div>
+        <p class="hint">支持自然语言记 DDL、直接 Ctrl/⌘+V 粘贴群通知截图、跨文档问答溯源与助教回复一键存为课程笔记</p>
       </div>
     </div>
 
-    <!-- ========== 消息列表（大圆角卡片容器） ========== -->
-    <div class="msg-list surface" ref="listEl">
-      <div v-for="(m, i) in messages" :key="i" class="msg-row" :class="m.role">
-        <div v-if="m.role === 'assistant'" class="avatar agent">
-          <EchoLogo :size="26" />
-        </div>
-        <div class="bubble" :class="m.role">
-          <div class="bubble-text">{{ m.content }}</div>
-          <MessageCards v-if="m.cards?.length" :cards="m.cards"
-                        @jump="emit('jump', $event)"
-                        @uploaded="onCardsUploaded" />
-        </div>
-        <div v-if="m.role === 'user'" class="avatar user">{{ '我' }}</div>
-      </div>
-
-      <div v-if="sending || uploading" class="msg-row assistant">
-        <div class="avatar agent"><EchoLogo :size="26" /></div>
-        <div class="bubble agent typing">{{ uploading ? '正在上传并解析入库' : 'Echo 正在思考' }}
-          <span class="dots"><i></i><i></i><i></i></span>
-        </div>
-      </div>
-    </div>
-
-    <!-- ========== 建议 chips ========== -->
-    <div class="suggest-row" v-if="messages.length <= 2">
-      <div
-        v-for="s in suggestions"
-        :key="s"
-        class="suggest-chip"
-        @click="send(s)"
-      >
-        <span class="q-dot">💡</span>
-        <span class="q-text">{{ s }}</span>
-      </div>
-    </div>
-
-    <!-- ========== 输入区：上传按钮 + 胶囊大输入框 + 圆按钮发送 ========== -->
-    <div class="input-wrap">
-      <div class="input-bar">
-        <button class="upload-btn" :disabled="sending || uploading" @click="pickAndUpload" title="上传课件">
-          <el-icon :size="20"><Upload /></el-icon>
-          <span class="upload-label">上传课件</span>
-        </button>
-        <input ref="fileInput" type="file" multiple hidden
-               accept=".pdf,.docx,.pptx,.txt,.md,.markdown,.jpg,.jpeg,.png,.gif,.webp"
-               @change="onFileChange" />
-        <input
-          v-model="input"
-          type="text"
-          class="chat-input"
-          placeholder="用一句话描述你想做的事"
-          @keyup.enter="send()"
-          :disabled="sending"
-        />
-        <button class="send-btn" :disabled="sending || uploading || !input.trim()" @click="send()">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
-            <path d="M5 12h12m0 0l-4-4m4 4l-4 4" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </button>
-      </div>
-      <p class="hint">支持：「帮我记 DDL / 查资料 / 生成复习计划」，点左侧上传课件 🌿</p>
-    </div>
+    <!-- ========== 助教回复存为课程笔记 ========== -->
+    <el-dialog v-model="noteOpen" title="存为课程 Markdown 笔记" width="min(600px, 94vw)" align-center
+               append-to-body :close-on-click-modal="false">
+      <el-form label-width="68" @submit.prevent="saveAssistantNote">
+        <el-form-item label="笔记标题" required>
+          <el-input v-model="noteForm.title" placeholder="输入笔记标题" maxlength="80" />
+        </el-form-item>
+        <el-form-item label="所属课程">
+          <CourseSelect
+            v-model="noteForm.course_id"
+            :courses="courses"
+            placeholder="选择课程或输入新建（可留空自动识别）"
+            @created="onNoteCourseCreated"
+          />
+        </el-form-item>
+        <el-form-item label="资料类型">
+          <el-select v-model="noteForm.doc_type" style="width: 100%">
+            <el-option value="笔记" label="笔记" />
+            <el-option value="课件" label="课件" />
+            <el-option value="试题" label="试题" />
+            <el-option value="资料" label="资料" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="笔记正文" required>
+          <el-input v-model="noteForm.content" type="textarea" :rows="9" resize="vertical" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button text @click="noteOpen = false">取消</el-button>
+        <el-button type="primary" :loading="noteSaving" @click="saveAssistantNote">保存到资料库</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -319,326 +866,338 @@ onMounted(async () => {
   min-height: 0;
   display: flex; flex-direction: column;
   gap: 12px;
-  padding: 8px 10px 4px;
 }
 
 /* ========== 会话工具条 ========== */
 .session-bar {
   display: flex; align-items: center; gap: 8px;
-  padding: 0 4px;
+  padding: 8px 12px;
   flex-shrink: 0;
 }
 .sess-btn {
-  display: flex; align-items: center; gap: 5px;
-  height: 34px; padding: 0 14px;
-  border-radius: var(--r-full);
-  font-size: 13px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 32px; padding: 0 11px;
+  border-radius: var(--r-sm);
+  font-size: 13px; font-weight: 500;
   cursor: pointer; flex-shrink: 0;
   font-family: inherit;
-  transition: all .18s;
-  border: none;
+  transition: all 0.15s;
+  border: 1px solid transparent;
 }
 .sess-btn.new {
-  background: var(--brand); color: #fff;
+  background: var(--brand); color: #FFFFFF;
 }
-.sess-btn.new:hover:not(:disabled) {
-  background: var(--brand-dark); transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(123,75,154,.24);
-}
-.sess-btn.new:disabled { opacity: .5; cursor: not-allowed; }
+.sess-btn.new:hover:not(:disabled) { background: var(--brand-2); }
+.sess-btn.new:disabled { opacity: 0.5; cursor: not-allowed; }
 .sess-btn.hist {
-  background: rgba(255,255,255,.7); color: var(--brand);
-  border: 1px solid var(--brand-4);
+  background: var(--white); color: var(--ink-2);
+  border-color: var(--line-2);
 }
-.sess-btn.hist:hover {
-  background: var(--brand-6); border-color: var(--brand-3);
+.sess-btn.hist:hover { border-color: var(--brand-3); color: var(--brand); background: var(--brand-7); }
+.sess-btn.model-pill {
+  background: var(--white); color: var(--ink-2);
+  border-color: var(--line-2); max-width: 220px;
 }
+.sess-btn.model-pill:hover { border-color: var(--brand-3); color: var(--brand); }
+.mp-ico { color: var(--brand); flex-shrink: 0; }
+.mp-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+:deep(.mm-group) { font-size: 11px !important; font-weight: 700 !important; color: var(--ink-3) !important; opacity: 1 !important; }
+.mm-item.on { color: var(--brand); font-weight: 600; }
+
 .sess-title {
   flex: 1; min-width: 0;
   font-size: 14px; font-weight: 600; color: var(--ink-1);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  text-align: center;
-  padding: 0 8px;
+  padding: 0 6px;
 }
+.context-pills { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ctx-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 4px;
+  background: none; border: none;
+  color: var(--ink-3); font-size: 12.5px; font-weight: 500;
+  cursor: pointer; font-family: inherit; font-variant-numeric: tabular-nums;
+  transition: color 0.15s;
+}
+.ctx-pill:hover { color: var(--brand); }
+.ctx-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.ctx-dot.hot { background: #D1435B; }
 
-/* ========== 历史抽屉会话列表 ========== */
+/* ========== 历史抽屉 ========== */
 .drawer-sessions { padding: 4px 0; }
-.empty-tip {
-  text-align: center; color: var(--ink-3); font-size: 13px;
-  padding: 40px 16px;
-}
+.empty-tip { text-align: center; color: var(--ink-3); font-size: 13px; padding: 40px 16px; }
 .session-item {
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 14px; cursor: pointer;
-  border-radius: 10px; transition: all .16s;
-  margin: 2px 8px;
+  padding: 9px 16px; cursor: pointer;
+  transition: background-color 0.15s;
 }
-.session-item:hover { background: var(--brand-6); }
-.session-item.active { background: var(--brand-5); }
-.s-icon { color: var(--brand); flex-shrink: 0; }
-.session-item.active .s-icon { color: var(--brand-dark); }
+.session-item:hover { background: var(--brand-7); }
+.session-item.active { background: var(--brand-6); }
+.s-icon { color: var(--ink-3); flex-shrink: 0; }
+.session-item.active .s-icon { color: var(--brand); }
 .s-main { flex: 1; min-width: 0; }
 .s-title {
   font-size: 13.5px; color: var(--ink-1); font-weight: 500;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.s-time { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+.s-time { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .s-check { color: var(--brand); flex-shrink: 0; }
-
-/* ============ 顶部统计卡片 ============ */
-.stats-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  flex-shrink: 0;
+.s-del {
+  border: none; background: transparent; cursor: pointer; padding: 4px;
+  border-radius: 6px; color: var(--ink-3); flex-shrink: 0;
 }
-.stat-card {
-  position: relative;
-  padding: 18px 18px 16px;
-  background: rgba(255,255,255,.92);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(255,255,255,.95);
-  border-radius: 26px;
-  box-shadow: 0 8px 26px rgba(123,75,154,.08);
-  cursor: pointer;
-  transition: all .22s ease;
+.s-del:hover { background: rgba(209, 67, 91, 0.12); color: #D1435B; }
+
+/* ========== 阅读区 ========== */
+.chat-stage {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--white);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-card);
   overflow: hidden;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto auto;
-  column-gap: 14px;
-  row-gap: 4px;
-  align-items: start;
 }
-.stat-card::before {
-  content: '';
-  position: absolute;
-  left: 0; top: 0; bottom: 0;
-  width: 5px;
-  background: linear-gradient(180deg, var(--brand-3), var(--brand-5));
-  border-radius: 6px 0 0 6px;
-}
-.stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 14px 34px rgba(123,75,154,.14);
-  border-color: var(--brand-5);
-}
-.stat-icon {
-  grid-row: 1 / span 3;
-  grid-column: 1;
-  width: 42px; height: 42px; border-radius: 14px;
-  display: flex; align-items: center; justify-content: center;
-  background: var(--brand-6);
-  color: var(--brand);
-}
-.stat-icon.urgent {
-  background: linear-gradient(135deg, #FFB3BE, #FF879A);
-  color: #fff;
-}
-.stat-icon.progress {
-  background: linear-gradient(135deg, #C9A8E0, #A87BC5);
-  color: #fff;
-}
-.stat-icon.lib {
-  background: linear-gradient(135deg, #FFE0B3, #FFC27A);
-  color: #7A4A0A;
-}
-
-.stat-main { grid-column: 2; }
-.stat-num {
-  font-size: 28px; font-weight: 800;
-  color: var(--ink-1); line-height: 1.1;
-  letter-spacing: -0.5px;
-}
-.stat-icon.urgent ~ .stat-main .stat-num { color: #E85F77; }
-.stat-label {
-  font-size: 14px; color: var(--ink-2); font-weight: 600; margin-top: 4px;
-}
-.stat-sub {
-  grid-column: 2;
-  font-size: 12px; color: var(--ink-3);
-}
-
-/* ============ 消息列表 ============ */
 .msg-list {
-  flex: 1;
-  min-height: 0;
+  flex: 1; min-height: 0;
   overflow-y: auto;
-  padding: 24px 26px;
+  padding: 24px 20px 16px;
+}
+.msg-col {
+  max-width: 820px; width: 100%; margin: 0 auto;
   display: flex; flex-direction: column; gap: 18px;
 }
-.msg-row {
-  display: flex; gap: 12px; align-items: flex-start;
-}
+.msg-row { display: flex; gap: 11px; align-items: flex-start; }
 .msg-row.user { justify-content: flex-end; }
 
 .avatar {
-  width: 36px; height: 36px; border-radius: 50%;
-  flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: var(--r-sm);
+  flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  margin-top: 2px;
 }
-.avatar.agent {
-  background: linear-gradient(135deg, #F7F2FA, #E8D5F0);
-  border: 2px solid #fff;
-  box-shadow: 0 4px 12px rgba(123,75,154,.15);
-}
+.avatar.agent { background: none; border: none; }
 .avatar.user {
-  background: linear-gradient(135deg, var(--brand-3), var(--brand));
-  color: #fff; font-weight: 700; font-size: 14px;
-  box-shadow: 0 4px 12px rgba(123,75,154,.3);
+  background: var(--brand);
+  color: #FFFFFF; font-weight: 600; font-size: 12.5px;
 }
 
 .bubble {
-  max-width: 72%;
-  padding: 14px 18px;
-  font-size: 14.5px; line-height: 1.8;
+  max-width: 82%;
+  padding: 11px 15px;
+  font-size: 14px; line-height: 1.75;
   word-break: break-word;
   white-space: pre-wrap;
 }
 .bubble.user {
-  background: linear-gradient(135deg, #E8D5F0 0%, #F3EAFA 100%);
-  color: #3A2260;
-  border: 1px solid rgba(201,168,224,.35);
-  border-radius: 22px 22px 6px 22px;
-  box-shadow: 0 4px 14px rgba(201,168,224,.25);
-}
-.bubble.agent {
-  background: #fff;
+  background: var(--brand-6);
   color: var(--ink-1);
   border: 1px solid var(--brand-5);
-  border-radius: 22px 22px 22px 6px;
-  box-shadow: 0 4px 14px rgba(123,75,154,.06);
+  border-radius: var(--r-md) var(--r-md) var(--r-xs) var(--r-md);
 }
-.bubble.agent a { color: var(--brand); }
-
+.bubble.assistant {
+  flex: 1; min-width: 0; max-width: 100%;
+  padding: 5px 0 0;
+  background: none;
+  color: var(--ink-1);
+}
+.bubble.assistant a { color: var(--brand); }
 .typing { color: var(--ink-3); font-style: italic; }
+
+/* ========== 流式步骤 ========== */
+.bubble-lead { font-size: 13px; color: var(--ink-2); margin-bottom: 8px; }
+.steps { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-bottom: 10px; }
+.step {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12.5px; line-height: 1.6;
+  color: var(--ink-3);
+}
+.step.start { color: var(--brand); }
+.step.done { color: var(--ink-3); }
+.step-mark {
+  width: 14px; height: 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--brand-3);
+}
+.step.done .step-mark { color: #26804B; }
+.step.failed { color: #C0324B; }
+.step.failed .step-mark { color: #C0324B; }
+
+.md-caret {
+  display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: -2px;
+  background: var(--brand); animation: caret 1s steps(2) infinite;
+}
+@keyframes caret { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+
+/* ========== Markdown 排版 ========== */
+.bubble-text.md { white-space: normal; }
+.bubble-text.md :deep(p) { margin: 0; }
+.bubble-text.md :deep(p + p),
+.bubble-text.md :deep(p + ul), .bubble-text.md :deep(ul + p),
+.bubble-text.md :deep(p + ol), .bubble-text.md :deep(ol + p),
+.bubble-text.md :deep(p + table), .bubble-text.md :deep(table + p),
+.bubble-text.md :deep(p + pre), .bubble-text.md :deep(pre + p),
+.bubble-text.md :deep(p + .md-h), .bubble-text.md :deep(.md-h + p),
+.bubble-text.md :deep(hr + p), .bubble-text.md :deep(p + hr),
+.bubble-text.md :deep(blockquote + p), .bubble-text.md :deep(p + blockquote) { margin-top: 8px; }
+.bubble-text.md :deep(ul), .bubble-text.md :deep(ol) { margin: 6px 0; padding-left: 1.35em; }
+.bubble-text.md :deep(li) { margin: 3px 0; }
+.bubble-text.md :deep(li.md-sub) { margin-left: 1em; }
+.bubble-text.md :deep(strong) { font-weight: 700; color: var(--ink-1); }
+.bubble-text.md :deep(a) { color: var(--brand); text-decoration: underline; }
+.bubble-text.md :deep(code) {
+  padding: 1px 5px; border-radius: var(--r-xs);
+  background: var(--brand-6); color: var(--brand); font-size: 0.9em;
+}
+.bubble-text.md :deep(pre) {
+  white-space: pre; overflow-x: auto;
+  margin: 8px 0; padding: 10px 12px;
+  background: var(--brand-7); border: 1px solid var(--line-1); border-radius: var(--r-sm);
+}
+.bubble-text.md :deep(pre code) { padding: 0; background: none; color: inherit; }
+.bubble-text.md :deep(table) {
+  border-collapse: collapse; margin: 8px 0; font-size: 13px; display: block; overflow-x: auto;
+}
+.bubble-text.md :deep(th), .bubble-text.md :deep(td) {
+  border: 1px solid var(--line-1); padding: 5px 10px; text-align: left; white-space: nowrap;
+}
+.bubble-text.md :deep(th) { background: var(--brand-7); font-weight: 600; }
+.bubble-text.md :deep(.md-h) { font-weight: 700; margin-top: 10px; font-size: 1.03em; }
+.bubble-text.md :deep(.md-h:first-child) { margin-top: 0; }
+.bubble-text.md :deep(blockquote) {
+  margin: 6px 0; padding: 4px 12px; border-left: 3px solid var(--brand-4); color: var(--ink-2);
+}
+.bubble-text.md :deep(hr.md-hr) { border: none; border-top: 1px solid var(--line-1); margin: 8px 0; }
 .dots i {
-  display: inline-block; width: 5px; height: 5px; margin-left: 3px;
-  border-radius: 50%;
-  background: var(--brand-3);
-  animation: blink 1.2s infinite;
+  display: inline-block; width: 4px; height: 4px; margin-left: 3px;
+  border-radius: 50%; background: var(--brand-3); animation: blink 1.2s infinite;
 }
 .dots i:nth-child(2) { animation-delay: .2s; }
 .dots i:nth-child(3) { animation-delay: .4s; }
-@keyframes blink { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+@keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 
-/* ============ 建议 chips ============ */
+/* ========== 推荐问题：两列纯文字链接 ========== */
 .suggest-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
-  flex-shrink: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  padding-left: 41px;
 }
 .suggest-chip {
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px;
-  background: rgba(255,255,255,.88);
-  border: 1.5px solid var(--brand-5);
-  border-radius: 22px;
-  cursor: pointer;
-  transition: all .18s;
-  font-size: 14px;
-  color: var(--ink-2);
+  display: flex; align-items: center; gap: 8px;
+  text-align: left; font-family: inherit;
+  padding: 7px 8px;
+  background: none; border: none; border-radius: var(--r-xs);
+  cursor: pointer; transition: background-color 0.15s, color 0.15s;
+  font-size: 13.5px; color: var(--ink-2);
 }
-.suggest-chip:hover {
-  background: var(--brand-6);
-  border-color: var(--brand-3);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(123,75,154,.1);
-  color: var(--brand);
-}
-.q-dot { font-size: 16px; }
-.q-text { line-height: 1.4; }
+.suggest-chip:hover { background: var(--brand-7); color: var(--brand); }
+.q-text { line-height: 1.45; }
+.q-arrow { flex-shrink: 0; color: var(--ink-3); transition: color 0.15s; }
+.suggest-chip:hover .q-arrow { color: var(--brand); }
 
-/* ============ 输入区 ============ */
+/* ========== 状态提示与回复轻动作 ========== */
+.bubble-note { margin-top: 8px; font-size: 12px; color: var(--ink-3); }
+.bubble-note.failed { display: flex; align-items: center; gap: 10px; color: #C0324B; }
+.msg-ops {
+  display: flex; align-items: center; gap: 12px; margin-top: 6px;
+  opacity: 0.55; transition: opacity 0.15s ease;
+}
+.msg-row:hover .msg-ops,
+.msg-row:focus-within .msg-ops { opacity: 1; }
+.msg-op-btn {
+  border: none; background: none; padding: 2px 0; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 500; color: var(--ink-3);
+  transition: color 0.15s ease;
+}
+.msg-op-btn:hover { color: var(--brand); }
+.msg-op-btn.saved { color: #26804B; }
+@media (hover: none) {
+  .msg-ops { opacity: 0.9; }
+}
+.retry-btn {
+  padding: 3px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid rgba(209, 67, 91, 0.35); background: var(--white); color: #C0324B;
+  font-size: 12px; font-weight: 600; font-family: inherit;
+}
+.retry-btn:hover { background: rgba(209, 67, 91, 0.08); }
+
+/* ========== 底部现代输入盒 ========== */
 .input-wrap {
   flex-shrink: 0;
-  display: flex; flex-direction: column; gap: 6px;
-  margin-bottom: 6px;
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--line-1);
+  background: var(--white);
 }
 .input-bar {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 7px 7px 10px;
-  background: rgba(255,255,255,.96);
-  border: 1.5px solid var(--brand-5);
-  border-radius: var(--r-full);
-  box-shadow: 0 8px 26px rgba(123,75,154,.10);
-  backdrop-filter: blur(14px);
-  transition: all .2s;
+  max-width: 820px; width: 100%; margin: 0 auto;
+  display: flex; align-items: flex-end; gap: 8px;
+  padding: 6px 8px;
+  background: var(--brand-7);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-md);
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
 }
 .input-bar:focus-within {
+  background: var(--white);
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(201,168,224,.4), 0 12px 30px rgba(123,75,154,.14);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 12%, transparent);
 }
 .upload-btn {
-  display: flex; align-items: center; gap: 6px;
-  height: 40px; padding: 0 16px;
-  border-radius: var(--r-full);
-  background: var(--brand-6);
-  border: 1px solid var(--brand-4);
-  color: var(--brand);
-  font-size: 13.5px; font-weight: 600;
-  cursor: pointer; flex-shrink: 0;
-  font-family: inherit;
-  transition: all .18s;
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 36px; padding: 0 8px;
+  border-radius: var(--r-xs);
+  background: none;
+  border: none;
+  color: var(--ink-3);
+  font-size: 12.5px; font-weight: 500;
+  cursor: pointer; flex-shrink: 0; font-family: inherit;
+  transition: color 0.15s;
 }
-.upload-btn:hover:not(:disabled) {
-  background: var(--brand-5);
-  border-color: var(--brand-3);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(123,75,154,.16);
-}
-.upload-btn:disabled { opacity: .5; cursor: not-allowed; }
+.upload-btn:hover:not(:disabled) { color: var(--brand); }
+.upload-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .upload-label { white-space: nowrap; }
-.chat-input {
-  flex: 1;
-  height: 46px;
+
+textarea.chat-input {
+  flex: 1; min-width: 0;
   border: none; background: transparent; outline: none;
-  font-size: 15px; color: var(--ink-1);
-  font-family: inherit;
-  min-width: 0;
+  font-size: 14px; color: var(--ink-1); font-family: inherit;
+  resize: none; overflow-y: auto; min-height: 36px; max-height: 168px;
+  line-height: 1.55; padding: 7px 4px;
 }
-.chat-input::placeholder { color: var(--ink-3); }
-.chat-input:disabled { opacity: .5; cursor: not-allowed; }
+textarea.chat-input::placeholder { color: var(--ink-3); }
+textarea.chat-input:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .send-btn {
-  width: 52px; height: 52px; flex-shrink: 0;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
+  width: 36px; height: 36px; flex-shrink: 0;
+  border-radius: var(--r-sm);
+  background: var(--brand); color: #FFFFFF;
   border: none; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  color: #fff;
-  box-shadow: 0 6px 18px rgba(123,75,154,.35);
-  transition: all .18s;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background-color 0.15s, opacity 0.15s;
 }
-.send-btn:hover:not(:disabled) {
-  transform: translateY(-1px) scale(1.03);
-  box-shadow: 0 10px 24px rgba(123,75,154,.44);
-}
-.send-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-.send-btn:disabled { opacity: .5; cursor: not-allowed; }
+.send-btn:hover:not(:disabled) { background: var(--brand-2); }
+.send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.send-btn.stop { background: #C0324B; }
 
 .hint {
-  margin: 0; padding: 0 22px;
-  font-size: 12px; color: var(--ink-3);
-  letter-spacing: 0.2px;
+  max-width: 820px; width: 100%; margin: 6px auto 0;
+  font-size: 11.5px; color: var(--ink-3); text-align: center;
 }
 
 /* 响应式 */
-@media (max-width: 900px) {
-  .stats-row { grid-template-columns: repeat(2, 1fr); }
-  .bubble { max-width: 86%; }
-  .chat-wrap { padding: 4px; }
-}
-@media (max-width: 600px) {
-  .msg-list { padding: 16px 12px; }
-  .stat-num { font-size: 22px; }
+@media (max-width: 768px) {
+  .session-bar { padding: 8px 50px 8px 10px; }
+  .sess-title { display: none; }
+  .sess-btn.model-pill { max-width: 140px; padding: 0 8px; }
+  .mp-text { max-width: 84px; }
+  .msg-list { padding: 14px 12px; }
+  .bubble { max-width: 88%; }
+  .suggest-row { grid-template-columns: 1fr; padding-left: 0; }
+  .input-wrap { padding: 8px 10px 10px; }
   .upload-label { display: none; }
-  .upload-btn { padding: 0 10px; }
-  .sess-btn span { display: none; }
-  .sess-btn { padding: 0 10px; }
+  .upload-btn { padding: 0 9px; }
+  .sess-btn.new span, .sess-btn.hist span { display: none; }
+  .sess-btn.new, .sess-btn.hist { padding: 0 9px; }
+  .hint { display: none; }
 }
 </style>

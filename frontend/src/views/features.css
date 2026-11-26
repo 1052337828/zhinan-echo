@@ -1,0 +1,137 @@
+/* =====================================================================
+   功能视图共用样式：DDL 看板 / 资料库 / 复习计划 / 主页 / 设置
+   只被这几个组件 import。类名统一带 fx- 前缀，不影响其它组件。
+   颜色一律取主题变量（--brand* / --ink-* / --white / --line-*），5 套主题自动适配。
+   ===================================================================== */
+
+:root {
+  --fx-primary: var(--brand);
+  --fx-danger: #D1435B;
+  --fx-danger-ink: #C0324B;
+  --fx-danger-soft: rgba(209, 67, 91, 0.09);
+  --fx-warning: #D08716;
+  --fx-warning-ink: #A66A0A;
+  --fx-warning-soft: rgba(208, 135, 22, 0.11);
+  --fx-success: #26804B;
+  --fx-success-soft: rgba(38, 128, 75, 0.10);
+  --fx-info-soft: rgba(137, 129, 155, 0.11);
+  --fx-surface: var(--white);
+  --fx-surface-2: var(--brand-7);
+  --fx-surface-3: var(--brand-6);
+  --fx-line: var(--line-1);
+  --fx-shadow: var(--sh-card);
+  --fx-primary-soft: color-mix(in srgb, var(--fx-primary) 16%, transparent);
+  --fx-danger-line: color-mix(in srgb, var(--fx-danger) 42%, transparent);
+}
+
+body[data-theme="dark"] {
+  --fx-primary: #B794E6;
+  --fx-danger: #F0798C;
+  --fx-danger-ink: #F593A3;
+  --fx-danger-soft: rgba(240, 121, 140, 0.13);
+  --fx-warning: #EBB563;
+  --fx-warning-ink: #F0C37C;
+  --fx-warning-soft: rgba(235, 181, 99, 0.13);
+  --fx-success: #6EC891;
+  --fx-success-soft: rgba(110, 200, 145, 0.13);
+  --fx-info-soft: rgba(255, 255, 255, 0.08);
+  --fx-surface-2: #1E192C;
+  --fx-surface-3: #251F36;
+}
+
+body[data-theme="light"] {
+  --fx-danger-ink: #B92C44;
+  --fx-warning-ink: #9E6309;
+}
+
+.fx-scope {
+  --el-color-primary: var(--fx-primary);
+  --el-color-primary-dark-2: color-mix(in srgb, var(--fx-primary) 80%, #000);
+  --el-color-primary-light-3: color-mix(in srgb, var(--fx-primary) 70%, var(--white));
+  --el-color-primary-light-5: color-mix(in srgb, var(--fx-primary) 50%, var(--white));
+  --el-color-primary-light-7: color-mix(in srgb, var(--fx-primary) 30%, var(--white));
+  --el-color-primary-light-8: color-mix(in srgb, var(--fx-primary) 20%, var(--white));
+  --el-color-primary-light-9: color-mix(in srgb, var(--fx-primary) 10%, var(--white));
+  color: var(--ink-1);
+}
+.fx-popper {
+  --el-color-primary: var(--fx-primary);
+  --el-color-primary-light-3: color-mix(in srgb, var(--fx-primary) 70%, var(--white));
+  --el-color-primary-light-5: color-mix(in srgb, var(--fx-primary) 50%, var(--white));
+  --el-color-primary-light-7: color-mix(in srgb, var(--fx-primary) 30%, var(--white));
+  --el-color-primary-light-8: color-mix(in srgb, var(--fx-primary) 20%, var(--white));
+  --el-color-primary-light-9: color-mix(in srgb, var(--fx-primary) 10%, var(--white));
+}
+
+/* ---------- 表面 ---------- */
+.fx-panel,
+.fx-card {
+  background: var(--fx-surface);
+  border: 1px solid var(--fx-line);
+  box-shadow: var(--fx-shadow);
+  color: var(--ink-1);
+}
+.fx-panel { border-radius: var(--r-md); }
+.fx-card { border-radius: var(--r-md); }
+.fx-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 10px 14px;
+}
+.fx-grow { flex: 1; }
+.fx-hint { font-size: 12.5px; color: var(--ink-3); line-height: 1.65; }
+
+/* ---------- 加载 / 出错 / 空状态 ---------- */
+.fx-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 48px 16px; text-align: center; color: var(--ink-2);
+}
+.fx-state-icon {
+  width: 48px; height: 48px; border-radius: 12px;
+  background: var(--fx-surface-2); border: 1px solid var(--fx-line);
+  color: var(--ink-3);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px;
+}
+.fx-state-title { font-size: 15px; font-weight: 600; color: var(--ink-1); }
+.fx-state-desc { font-size: 13px; color: var(--ink-3); line-height: 1.7; max-width: 420px; }
+.fx-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
+
+/* ---------- 弹窗 ---------- */
+.fx-dialog { max-width: 94vw; }
+.fx-dialog .el-dialog__title { font-weight: 700; font-size: 16px; color: var(--ink-1); }
+.fx-dialog .el-dialog__header { padding-bottom: 10px; }
+.fx-dialog .el-dialog__body { padding-top: 6px; padding-bottom: 10px; }
+.fx-dialog .el-dialog__footer { padding-top: 4px; }
+.fx-dialog-body {
+  max-height: calc(92dvh - 170px);
+  overflow-y: auto;
+  padding-right: 4px;
+  -webkit-overflow-scrolling: touch;
+}
+.fx-dialog-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fx-dialog-footer .el-button + .el-button { margin-left: 0; }
+.fx-drawer .el-drawer__title {
+  font-weight: 700; font-size: 15.5px; color: var(--ink-1);
+  display: inline-block; vertical-align: middle; max-width: min(560px, 72vw);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.fx-icon-btn { min-width: 34px; height: 34px; padding: 0 8px; }
+
+/* ---------- 触屏 ---------- */
+@media (pointer: coarse) {
+  .fx-touch .el-button--small { min-height: 36px; padding: 8px 14px; }
+  .fx-touch .el-checkbox { min-width: 36px; height: 36px; }
+  .fx-touch .el-checkbox__inner { width: 18px; height: 18px; }
+  .fx-touch .el-tag { min-height: 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-scope *, .fx-dialog * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 768px) {
+  .fx-toolbar { padding: 10px 12px; gap: 8px; }
+  .fx-state { padding: 32px 12px; }
+}

@@ -46,7 +46,7 @@ class Course(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_local)
 
     user: Mapped[User] = relationship(back_populates="courses")
-    files: Mapped[list["DocumentFile"]] = relationship(back_populates="course", cascade="all, delete-orphan")
+    files: Mapped[list["DocumentFile"]] = relationship(back_populates="course")
 
 
 class DocumentFile(Base):

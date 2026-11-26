@@ -1,15 +1,21 @@
+# 真实配置与密钥永不入库（.env.example 是模板，可以入库）
 backend/.env
+.env
+data/.jwt_secret
 backend/data/
 frontend/node_modules/
 frontend/dist/
+/dist/windows/
 __pycache__/
 *.pyc
+.pytest_cache/
 .DS_Store
 *.log
 *.sqlite
 *.db
 .trae-cn/
 .env.local
+.video_agent/
 
 # 学习资料（PDF/PPT 课件，体积过大不纳入版本控制）
 学习资料/
@@ -20,3 +26,6 @@ __pycache__/
 # 云隧道临时文件
 cloudflared*.exe
 *.tmp
+
+# 评测结果（每次运行不同，不入库）
+backend/evals/results/

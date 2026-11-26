@@ -1,0 +1,7 @@
+{
+  "name": "zhinan-echo-desktop",
+  "productName": "知南·Echo",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.cjs"
+}

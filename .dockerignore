@@ -1,0 +1,19 @@
+# 构建镜像时不需要、也不应该带进去的东西（ especially 密钥和用户数据 ）
+**/.env
+**/data/
+**/node_modules/
+**/dist/
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+.git
+.github
+.trae*
+学习资料/
+backend/evals/results
+backend/tests
+*.log
+*.db
+*.sqlite
+Dockerfile
+docker-compose.yml

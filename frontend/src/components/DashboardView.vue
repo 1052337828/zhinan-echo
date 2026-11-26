@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
-import EchoLogo from './EchoLogo.vue'
+import { navigate, onRefresh } from './echoBus'
 
 const emit = defineEmits<{ (e: 'jump', key: string): void }>()
 
@@ -9,11 +9,58 @@ const nickname = ref(localStorage.getItem('echo_nickname') || '同学')
 const loading = ref(true)
 const data = ref<any>({
   today_ddl: [],
+  overdue_ddl: [],
+  overdue_count: 0,
   week_ddl_count: 0,
   files_count: 0,
   reviews: [],
   recent_files: [],
+  briefing: null,
 })
+
+const urgentDdls = computed(() => [
+  ...(Array.isArray(data.value.overdue_ddl) ? data.value.overdue_ddl : []),
+  ...(Array.isArray(data.value.today_ddl) ? data.value.today_ddl : []),
+])
+
+async function loadDashboard() {
+  try {
+    const [dash, me] = await Promise.all([
+      api.dashboard(),
+      api.get('/api/auth/me').catch(() => null),
+    ])
+    data.value = {
+      overdue_ddl: [],
+      overdue_count: 0,
+      ...dash,
+    }
+    if (me?.nickname || me?.username) {
+      nickname.value = me.nickname || me.username
+      localStorage.setItem('echo_nickname', nickname.value)
+    }
+  } catch { /* 静默 */ } finally { loading.value = false }
+}
+
+function goBriefAction(act: any) {
+  const view = (act?.action_view || 'ddl') as any
+  navigate({
+    view,
+    ddlId: typeof act?.ddl_id === 'number' ? act.ddl_id : undefined,
+    examId: typeof act?.exam_id === 'number' ? act.exam_id : undefined,
+  })
+}
+
+function goDdl(id: number) {
+  navigate({ view: 'ddl', ddlId: id })
+}
+
+function goReview(examId: number) {
+  navigate({ view: 'review', examId })
+}
+
+function goFile(fileId: number) {
+  navigate({ view: 'library', fileId })
+}
 
 const greeting = computed(() => {
   const h = new Date().getHours()
@@ -30,137 +77,154 @@ const todayStr = computed(() => {
   return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`
 })
 
-const quickEntries = [
-  { key: 'chat', label: '对话助教', desc: '用自然语言问答资料', icon: 'ChatDotRound', color: '#7B4B9A' },
-  { key: 'library', label: '资料索引', desc: '浏览课程文档', icon: 'Collection', color: '#A87BC5' },
-  { key: 'ddl', label: 'DDL看板', desc: '管理截止日期', icon: 'AlarmClock', color: '#E85F77' },
-  { key: 'review', label: '复习计划', desc: '每日复习任务', icon: 'Notebook', color: '#E6A23C' },
-]
-
-onMounted(async () => {
-  try {
-    data.value = await api.dashboard()
-  } catch { /* 静默 */ } finally { loading.value = false }
-})
+onRefresh('DashboardView', ['ddl', 'files', 'review', 'courses'], loadDashboard)
+onMounted(loadDashboard)
 
 function priorityLabel(p: string) {
   return { high: '高', medium: '中', low: '低' }[p] || '中'
 }
 function priorityColor(p: string) {
-  return { high: '#E85F77', medium: '#E6A23C', low: '#67C23A' }[p] || '#E6A23C'
+  return { high: '#D1435B', medium: '#D08716', low: '#26804B' }[p] || '#D08716'
+}
+function fileExt(name = '') {
+  const ext = (name.split('.').pop() || 'FILE').toUpperCase()
+  return ext.length > 4 ? ext.slice(0, 4) : ext
 }
 </script>
-
 <template>
   <div class="dashboard">
-    <!-- ===== 欢迎横幅 ===== -->
-    <section class="hero surface-solid">
-      <div class="hero-left">
-        <div class="greet-row">
-          <div class="logo-chip">
-            <EchoLogo :size="26" />
-          </div>
-          <div class="greet-text">
-            <div class="greet">{{ greeting }}，{{ nickname }} 👋</div>
-            <div class="date">{{ todayStr }}</div>
-          </div>
-        </div>
-        <h2 class="hero-title">知南而行，必有回响</h2>
-        <p class="hero-sub">今天也一起把资料、DDL 和复习安排得井井有条吧。</p>
+    <!-- ===== 页头 ===== -->
+    <header class="page-head">
+      <div class="head-left">
+        <div class="greet">{{ greeting }}，{{ nickname }}</div>
+        <div class="date">{{ todayStr }} · 知南而行，必有回响</div>
       </div>
-      <div class="hero-right">
-        <div class="hero-stat">
-          <div class="stat-num">{{ data.today_ddl.length }}</div>
-          <div class="stat-label">今日待办 DDL</div>
-        </div>
-        <div class="hero-illust">🌸</div>
+      <div class="head-actions">
+        <el-button @click="emit('jump', 'ddl')">
+          <el-icon><Plus /></el-icon>
+          <span style="margin-left:5px">管理 DDL</span>
+        </el-button>
+        <el-button type="primary" @click="emit('jump', 'chat')">
+          <el-icon><ChatDotRound /></el-icon>
+          <span style="margin-left:5px">打开对话助教</span>
+        </el-button>
       </div>
-    </section>
+    </header>
 
-    <!-- ===== 统计卡片 ===== -->
+    <!-- ===== 关键数字：一栏四格，格与格之间用细线分隔 ===== -->
     <section class="stats">
-      <div class="stat-card surface-solid" @click="emit('jump', 'ddl')">
-        <div class="sc-icon" style="background:linear-gradient(135deg,#FFB3C1,#E85F77)">
-          <el-icon :size="22"><AlarmClock /></el-icon>
-        </div>
-        <div class="sc-body">
-          <div class="sc-num">{{ data.today_ddl.length }}</div>
-          <div class="sc-label">今日 DDL</div>
+      <div class="stat" @click="emit('jump', 'ddl')">
+        <div class="sc-label">{{ data.overdue_count > 0 ? '今日与逾期 DDL' : '今日 DDL' }}</div>
+        <div class="sc-num" :class="{ alert: urgentDdls.length > 0 }">{{ urgentDdls.length }}</div>
+        <div class="sc-foot" :class="{ 'sc-foot-alert': data.overdue_count > 0 }">
+          {{ data.overdue_count > 0 ? `含 ${data.overdue_count} 项已逾期未完成` : '点击前往看板处理' }}
         </div>
       </div>
-      <div class="stat-card surface-solid" @click="emit('jump', 'ddl')">
-        <div class="sc-icon" style="background:linear-gradient(135deg,#FFD79B,#E6A23C)">
-          <el-icon :size="22"><Calendar /></el-icon>
-        </div>
-        <div class="sc-body">
-          <div class="sc-num">{{ data.week_ddl_count }}</div>
-          <div class="sc-label">本周 DDL</div>
-        </div>
+      <div class="stat" @click="emit('jump', 'ddl')">
+        <div class="sc-label">未来 7 天 DDL</div>
+        <div class="sc-num">{{ data.week_ddl_count }}</div>
+        <div class="sc-foot">含本周待办与考试</div>
       </div>
-      <div class="stat-card surface-solid" @click="emit('jump', 'library')">
-        <div class="sc-icon" style="background:linear-gradient(135deg,#C9A8E0,#7B4B9A)">
-          <el-icon :size="22"><Collection /></el-icon>
-        </div>
-        <div class="sc-body">
-          <div class="sc-num">{{ data.files_count }}</div>
-          <div class="sc-label">资料总数</div>
-        </div>
+      <div class="stat" @click="emit('jump', 'library')">
+        <div class="sc-label">已索引资料</div>
+        <div class="sc-num">{{ data.files_count }}</div>
+        <div class="sc-foot">支持语义问答与溯源</div>
       </div>
-      <div class="stat-card surface-solid" @click="emit('jump', 'review')">
-        <div class="sc-icon" style="background:linear-gradient(135deg,#A8E6CF,#67C23A)">
-          <el-icon :size="22"><Notebook /></el-icon>
-        </div>
-        <div class="sc-body">
-          <div class="sc-num">{{ data.reviews.length }}</div>
-          <div class="sc-label">进行中考试</div>
-        </div>
+      <div class="stat" @click="emit('jump', 'review')">
+        <div class="sc-label">进行中复习计划</div>
+        <div class="sc-num">{{ data.reviews.length }}</div>
+        <div class="sc-foot">按知识树动态排期</div>
       </div>
     </section>
 
-    <!-- ===== 快速入口 ===== -->
-    <section class="quick">
-      <div class="section-title">
-        <span class="st-bar"></span>
-        <h3>快速入口</h3>
+    <!-- ===== 今日学业简报 & 节奏过载预警 ===== -->
+    <section
+      v-if="data.briefing && ((data.briefing.overloads?.length || 0) > 0 || (data.briefing.actions?.length || 0) > 0)"
+      class="briefing-card surface-solid"
+    >
+      <div class="brief-head">
+        <div class="brief-title-row">
+          <span class="brief-dot"></span>
+          <h3>今日学业简报与节奏预警</h3>
+          <span class="brief-date">{{ data.briefing.date }} {{ data.briefing.weekday }}</span>
+        </div>
+        <a class="more-link" @click="emit('jump', 'chat')">
+          <span>去对话里排期</span>
+          <el-icon :size="13"><ArrowRight /></el-icon>
+        </a>
       </div>
-      <div class="quick-grid">
+
+      <div v-if="data.briefing.overloads?.length" class="brief-alerts">
         <div
-          v-for="q in quickEntries"
-          :key="q.key"
-          class="quick-card surface-solid"
-          @click="emit('jump', q.key)"
+          v-for="(ov, oi) in data.briefing.overloads.slice(0, 2)"
+          :key="'ov-' + oi"
+          class="brief-alert"
+          :class="{ urgent: ov.severity === 'urgent' }"
         >
-          <div class="qc-icon" :style="{ background: q.color }">
-            <el-icon :size="22" color="#fff"><component :is="q.icon" /></el-icon>
+          <el-icon :size="15" class="ba-icon"><Warning /></el-icon>
+          <span class="ba-text">{{ ov.suggestion }}</span>
+        </div>
+      </div>
+
+      <div v-if="data.briefing.actions?.length" class="brief-actions">
+        <div
+          v-for="(act, ai) in data.briefing.actions.slice(0, 3)"
+          :key="'act-' + ai"
+          class="brief-act"
+          @click="goBriefAction(act)"
+        >
+          <span class="brief-idx" :class="act.urgency || 'info'">{{ Number(ai) + 1 }}</span>
+          <div class="brief-act-main">
+            <div class="brief-act-title">{{ act.title }}</div>
+            <div class="brief-act-meta">
+              <span>{{ act.meta }}</span>
+              <span v-if="act.related_files?.length" class="brief-file-tag">
+                <el-icon :size="11"><Document /></el-icon>
+                <span>{{ act.related_files[0].filename }}</span>
+              </span>
+            </div>
           </div>
-          <div class="qc-label">{{ q.label }}</div>
-          <div class="qc-desc">{{ q.desc }}</div>
+          <el-icon class="brief-go" :size="14"><ArrowRight /></el-icon>
         </div>
       </div>
     </section>
 
-    <!-- ===== 双栏：今日DDL + 复习进度/最近资料 ===== -->
+    <!-- ===== 双栏：今日 DDL + 复习进度 / 最近资料 ===== -->
     <section class="two-col">
-      <!-- 今日 DDL -->
+      <!-- 今日与逾期 DDL -->
       <div class="col-card surface-solid">
         <div class="card-head">
-          <h3>📌 今日 DDL</h3>
-          <a class="more-link" @click="emit('jump', 'ddl')">查看全部 →</a>
+          <div class="ch-left">
+            <el-icon :size="16" class="ch-icon"><AlarmClock /></el-icon>
+            <h3>{{ data.overdue_count > 0 ? '逾期与今日 DDL' : '今日 DDL' }}</h3>
+          </div>
+          <a class="more-link" @click="emit('jump', 'ddl')">
+            <span>查看全部</span><el-icon :size="13"><ArrowRight /></el-icon>
+          </a>
         </div>
         <div v-if="loading" class="empty">加载中…</div>
-        <div v-else-if="!data.today_ddl.length" class="empty">
-          <div class="empty-icon">🍃</div>
-          <div>今天没有 DDL，安心学习～</div>
+        <div v-else-if="!urgentDdls.length" class="empty">
+          <el-icon :size="20" class="empty-icon"><CircleCheck /></el-icon>
+          <div class="empty-title">今天没有逾期或临期 DDL</div>
+          <div class="empty-sub">可以趁空推进本周作业或复习安排</div>
         </div>
         <div v-else class="ddl-list">
-          <div v-for="d in data.today_ddl" :key="d.id" class="ddl-item">
-            <div class="ddl-dot" :style="{ background: priorityColor(d.priority) }"></div>
+          <div
+            v-for="d in urgentDdls"
+            :key="d.id"
+            class="ddl-item"
+            :class="{ 'is-overdue': d.overdue }"
+            @click="goDdl(d.id)"
+          >
+            <span class="ddl-dot" :style="{ background: d.overdue ? '#C0324B' : priorityColor(d.priority) }"></span>
             <div class="ddl-main">
               <div class="ddl-title">{{ d.title }}</div>
               <div class="ddl-meta">
-                <el-tag :color="priorityColor(d.priority)" effect="light" size="small">
-                  {{ priorityLabel(d.priority) }}优先级
-                </el-tag>
+                <span v-if="d.overdue" class="ddl-overdue-tag">
+                  {{ d.days_overdue > 0 ? `已逾期 ${d.days_overdue} 天` : '今日已过期' }}
+                </span>
+                <span v-else class="ddl-pri" :style="{ color: priorityColor(d.priority) }">{{ priorityLabel(d.priority) }}优先级</span>
+                <span v-if="d.course" class="ddl-course">{{ d.course }}</span>
                 <span class="ddl-time">{{ d.due_at }}</span>
               </div>
             </div>
@@ -173,16 +237,21 @@ function priorityColor(p: string) {
         <!-- 复习进度 -->
         <div class="col-card surface-solid">
           <div class="card-head">
-            <h3>📈 复习进度</h3>
-            <a class="more-link" @click="emit('jump', 'review')">去复习 →</a>
+            <div class="ch-left">
+              <el-icon :size="16" class="ch-icon"><Notebook /></el-icon>
+              <h3>复习进度</h3>
+            </div>
+            <a class="more-link" @click="emit('jump', 'review')">
+              <span>进入复习</span><el-icon :size="13"><ArrowRight /></el-icon>
+            </a>
           </div>
           <div v-if="loading" class="empty">加载中…</div>
-          <div v-else-if="!data.reviews.length" class="empty">
-            <div class="empty-icon">📚</div>
-            <div>暂无考试，去复习计划添加考试吧</div>
+          <div v-else-if="!data.reviews.length" class="empty compact">
+            <div class="empty-title">暂无进行中的复习计划</div>
+            <div class="empty-sub">上传课程课件并设定考试日期即可生成每日排期</div>
           </div>
           <div v-else class="review-list">
-            <div v-for="r in data.reviews" :key="r.exam_id" class="review-item">
+            <div v-for="r in data.reviews" :key="r.exam_id" class="review-item" @click="goReview(r.exam_id)">
               <div class="rv-top">
                 <span class="rv-course">{{ r.course_name }}</span>
                 <span class="rv-days" :class="{ urgent: r.days_to_exam <= 3 }">
@@ -207,19 +276,22 @@ function priorityColor(p: string) {
         <!-- 最近资料 -->
         <div class="col-card surface-solid">
           <div class="card-head">
-            <h3>📄 最近资料</h3>
-            <a class="more-link" @click="emit('jump', 'library')">更多 →</a>
+            <div class="ch-left">
+              <el-icon :size="16" class="ch-icon"><Collection /></el-icon>
+              <h3>最近资料</h3>
+            </div>
+            <a class="more-link" @click="emit('jump', 'library')">
+              <span>资料库</span><el-icon :size="13"><ArrowRight /></el-icon>
+            </a>
           </div>
           <div v-if="loading" class="empty">加载中…</div>
-          <div v-else-if="!data.recent_files.length" class="empty">
-            <div class="empty-icon">📂</div>
-            <div>还没有资料，去资料库上传吧</div>
+          <div v-else-if="!data.recent_files.length" class="empty compact">
+            <div class="empty-title">还没有课程资料</div>
+            <div class="empty-sub">前往资料库拖拽上传课件、讲义或笔记</div>
           </div>
           <div v-else class="file-list">
-            <div v-for="f in data.recent_files" :key="f.id" class="file-item">
-              <div class="file-icon">
-                <el-icon :size="18"><Document /></el-icon>
-              </div>
+            <div v-for="f in data.recent_files" :key="f.id" class="file-item" @click="goFile(f.id)">
+              <span class="ext-badge">{{ fileExt(f.filename) }}</span>
               <div class="file-main">
                 <div class="file-name">{{ f.filename }}</div>
                 <div class="file-course">{{ f.course }}</div>
@@ -234,218 +306,263 @@ function priorityColor(p: string) {
 
 <style scoped>
 .dashboard {
-  display: grid;
-  gap: 18px;
-  padding: 4px 2px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 0 2px 16px;
   overflow-y: auto;
+  overflow-x: hidden;
   flex: 1;
   min-height: 0;
 }
 
-/* ===== 欢迎横幅 ===== */
-.hero {
+/* ===== 页头 ===== */
+.page-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 30px 36px;
-  gap: 24px;
-  position: relative;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 2px 2px 4px;
   flex-shrink: 0;
 }
-.hero::after {
-  content: '';
-  position: absolute;
-  right: -40px; top: -40px;
-  width: 220px; height: 220px;
-  background: radial-gradient(circle, rgba(201,168,224,.25), transparent 70%);
-  pointer-events: none;
-  z-index: -1;
+.greet {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink-1);
+  letter-spacing: -0.3px;
 }
-.greet-row { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
-.logo-chip {
-  width: 46px; height: 46px; border-radius: 14px;
-  background: linear-gradient(135deg, var(--brand), var(--brand-2));
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 6px 16px rgba(123,75,154,.3);
+.date {
+  font-size: 13px;
+  color: var(--ink-3);
+  margin-top: 3px;
 }
-.greet { font-size: 22px; font-weight: 700; color: var(--ink-1); }
-.date { font-size: 13px; color: var(--ink-3); margin-top: 2px; }
-.hero-title {
-  margin: 0 0 8px;
-  font-size: 30px; font-weight: 800;
-  background: linear-gradient(135deg, var(--brand), var(--brand-3));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  letter-spacing: 1px;
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.hero-sub { margin: 0; font-size: 14.5px; color: var(--ink-2); line-height: 1.7; }
-.hero-right { display: flex; align-items: center; gap: 30px; }
-.hero-stat { text-align: center; }
-.stat-num { font-size: 48px; font-weight: 800; color: var(--brand); line-height: 1; }
-.stat-label { font-size: 13px; color: var(--ink-3); margin-top: 6px; }
-.hero-illust { font-size: 72px; opacity: .85; }
 
-/* ===== 统计卡片 ===== */
+/* ===== 关键数字：一格一块面，格与格之间是一条细线 ===== */
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line-1);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-md);
+  overflow: hidden;
   flex-shrink: 0;
 }
-.quick { flex-shrink: 0; }
-.stat-card {
-  display: flex; align-items: center; gap: 16px;
-  padding: 20px 22px;
+.stat {
+  padding: 16px 20px;
+  background: var(--white);
   cursor: pointer;
-  transition: all .2s;
+  transition: background-color 0.15s ease;
 }
-.stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--sh-card-hover);
+.stat:hover { background: var(--brand-7); }
+.sc-label { font-size: 13px; color: var(--ink-2); }
+.sc-num {
+  font-size: 30px; font-weight: 700; color: var(--ink-1);
+  line-height: 1.15; margin-top: 8px;
+  font-variant-numeric: tabular-nums;
 }
-.sc-icon {
-  width: 52px; height: 52px; border-radius: 16px;
-  display: flex; align-items: center; justify-content: center;
-  color: #fff; flex-shrink: 0;
-  box-shadow: 0 6px 14px rgba(0,0,0,.12);
-}
-.sc-num { font-size: 28px; font-weight: 800; color: var(--ink-1); line-height: 1; }
-.sc-label { font-size: 13px; color: var(--ink-3); margin-top: 6px; }
+.sc-num.alert { color: #C0324B; }
+.sc-foot { font-size: 12px; color: var(--ink-3); margin-top: 6px; }
+.sc-foot.sc-foot-alert { color: #C0324B; font-weight: 500; }
 
-/* ===== 快速入口 ===== */
-.section-title {
-  display: flex; align-items: center; gap: 10px;
-  margin-bottom: 14px;
+/* ===== 学业简报与节奏预警 ===== */
+.briefing-card { padding: 0 20px 4px; flex-shrink: 0; }
+.brief-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 0 12px;
 }
-.st-bar {
-  width: 4px; height: 18px; border-radius: 3px;
-  background: linear-gradient(180deg, var(--brand), var(--brand-3));
+.brief-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.brief-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--brand);
 }
-.section-title h3 { margin: 0; font-size: 17px; font-weight: 700; color: var(--ink-1); }
-.quick-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
+.brief-title-row h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink-1); }
+.brief-date { font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.brief-alerts { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 14px; }
+.brief-alert {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 9px 12px; border-radius: var(--r-sm);
+  background: rgba(208, 135, 22, 0.09);
+  border: 1px solid rgba(208, 135, 22, 0.22);
+  border-left: 3px solid #D08716;
+  color: #8A5809; font-size: 13px; line-height: 1.55;
 }
-.quick-card {
-  display: flex; flex-direction: column;
-  padding: 22px 20px;
-  cursor: pointer;
-  transition: all .2s;
-  align-items: flex-start;
+.brief-alert.urgent {
+  background: rgba(209, 67, 91, 0.08);
+  border-color: rgba(209, 67, 91, 0.22);
+  border-left-color: #D1435B;
+  color: #A62940;
 }
-.quick-card:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--sh-card-hover);
-}
-.qc-icon {
-  width: 48px; height: 48px; border-radius: 14px;
-  display: flex; align-items: center; justify-content: center;
-  margin-bottom: 14px;
-  box-shadow: 0 6px 14px rgba(0,0,0,.15);
-}
-.qc-label { font-size: 16px; font-weight: 700; color: var(--ink-1); }
-.qc-desc { font-size: 12.5px; color: var(--ink-3); margin-top: 4px; }
+body[data-theme="dark"] .brief-alert { color: #F0C37C; }
+body[data-theme="dark"] .brief-alert.urgent { color: #F593A3; }
+.ba-icon { flex-shrink: 0; margin-top: 2px; }
+.ba-text { flex: 1; min-width: 0; }
 
-/* ===== 双栏 ===== */
+/* 简报条目：面板里的一行行，靠细线分隔，不再是一张张小卡片 */
+.brief-actions { margin: 0 -20px; border-top: 1px solid var(--line-1); }
+.brief-act {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 20px;
+  cursor: pointer; transition: background-color 0.15s;
+}
+.brief-act + .brief-act { border-top: 1px solid var(--line-1); }
+.brief-act:hover { background: var(--brand-7); }
+.brief-idx {
+  flex-shrink: 0; min-width: 14px;
+  font-size: 13px; font-weight: 600; color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.brief-idx.urgent { color: #C0324B; }
+.brief-idx.warning { color: #A66A0A; }
+.brief-act-main { flex: 1; min-width: 0; }
+.brief-act-title {
+  font-size: 14px; font-weight: 600; color: var(--ink-1);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: color 0.15s;
+}
+.brief-act:hover .brief-act-title { color: var(--brand); }
+.brief-act-meta {
+  display: flex; align-items: center;
+  margin-top: 3px; font-size: 12px; color: var(--ink-3);
+  font-variant-numeric: tabular-nums; min-width: 0;
+}
+.brief-act-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brief-act-meta > span + span::before { content: "·"; margin: 0 6px; }
+.brief-file-tag {
+  display: inline-flex; align-items: center; gap: 3px;
+  max-width: 260px; color: var(--ink-2);
+}
+.brief-go { color: var(--ink-3); flex-shrink: 0; transition: color 0.15s; }
+.brief-act:hover .brief-go { color: var(--brand); }
+
+/* ===== 双栏主体 ===== */
 .two-col {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  gap: 14px;
   flex-shrink: 0;
 }
-.col-card { padding: 22px 24px; }
+.col-card { padding: 0 20px 6px; }
 .card-head {
   display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 16px;
+  padding: 14px 0 10px;
 }
-.card-head h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink-1); }
-.more-link { font-size: 13px; color: var(--brand); cursor: pointer; font-weight: 500; }
-.more-link:hover { text-decoration: underline; }
+.ch-left { display: flex; align-items: center; gap: 7px; }
+.ch-icon { color: var(--ink-3); }
+.card-head h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink-1); }
+.more-link {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 12.5px; color: var(--ink-2); cursor: pointer; font-weight: 500;
+  transition: color 0.15s;
+}
+.more-link:hover { color: var(--brand); }
 
 .empty {
-  display: flex; flex-direction: column; align-items: center;
-  padding: 30px 20px;
-  color: var(--ink-3); font-size: 13.5px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 28px 16px 32px; text-align: center;
+  color: var(--ink-3); font-size: 13px;
 }
-.empty-icon { font-size: 36px; margin-bottom: 8px; }
+.empty.compact { padding: 20px 16px 28px; }
+.empty-icon { color: var(--ink-3); margin-bottom: 8px; }
+.empty-title { font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.empty-sub { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
 
-/* DDL 列表 */
-.ddl-list { display: flex; flex-direction: column; gap: 10px; }
+/* 列表条目：左右贴到面板边缘，hover 的淡底铺满整行 */
+.ddl-list, .review-list, .file-list { margin: 0 -20px; }
+
+/* 今日 DDL */
 .ddl-item {
   display: flex; align-items: center; gap: 12px;
-  padding: 14px 16px;
-  background: var(--brand-7);
-  border-radius: 16px;
-  border: 1px solid rgba(255,255,255,.6);
+  padding: 12px 20px;
+  border-top: 1px solid var(--line-1);
+  cursor: pointer; transition: background-color 0.15s;
 }
-.ddl-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 0 3px rgba(0,0,0,.05); }
+.ddl-item:hover { background: var(--brand-7); }
+.ddl-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .ddl-main { flex: 1; min-width: 0; }
 .ddl-title { font-weight: 600; color: var(--ink-1); font-size: 14px; }
-.ddl-meta { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-.ddl-time { font-size: 12.5px; color: var(--ink-3); }
+.ddl-meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+.ddl-pri { font-size: 12px; font-weight: 600; }
+.ddl-overdue-tag { font-size: 12px; font-weight: 600; color: #C0324B; }
+.ddl-course { font-size: 12px; color: var(--ink-3); }
+.ddl-time { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
 /* 右列 */
-.right-col { display: flex; flex-direction: column; gap: 16px; }
+.right-col { display: flex; flex-direction: column; gap: 14px; }
 
 /* 复习列表 */
-.review-list { display: flex; flex-direction: column; gap: 14px; }
 .review-item {
-  padding: 14px 16px;
-  background: var(--brand-7);
-  border-radius: 16px;
-  border: 1px solid rgba(255,255,255,.6);
+  padding: 12px 20px;
+  border-top: 1px solid var(--line-1);
+  cursor: pointer; transition: background-color 0.15s;
 }
+.review-item:hover { background: var(--brand-7); }
 .rv-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.rv-course { font-weight: 700; color: var(--ink-1); font-size: 14px; }
-.rv-days { font-size: 12.5px; font-weight: 600; color: var(--brand); }
-.rv-days.urgent { color: #E85F77; }
+.rv-course { font-weight: 600; color: var(--ink-1); font-size: 14px; }
+.rv-days { font-size: 12.5px; font-weight: 600; color: var(--brand); font-variant-numeric: tabular-nums; }
+.rv-days.urgent { color: #C0324B; }
 .rv-bar {
-  height: 8px; border-radius: 999px;
-  background: rgba(168,123,197,.15);
+  height: 4px; border-radius: 2px;
+  background: var(--brand-5);
   overflow: hidden;
 }
 .rv-bar-inner {
-  height: 100%; border-radius: 999px;
-  background: linear-gradient(90deg, var(--brand-3), var(--brand));
-  transition: width .6s ease;
+  height: 100%; border-radius: 2px;
+  background: var(--brand);
+  transition: width 0.5s ease;
 }
-.rv-bottom { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--ink-3); }
-.rv-percent { font-weight: 700; color: var(--brand); }
-.rv-today { margin-top: 10px; font-size: 12.5px; color: var(--ink-2); }
+.rv-bottom {
+  display: flex; justify-content: space-between; margin-top: 6px;
+  font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums;
+}
+.rv-percent { font-weight: 600; color: var(--ink-1); }
+.rv-today { margin-top: 8px; font-size: 12px; color: var(--ink-2); }
 .rv-today-label { color: var(--brand); font-weight: 600; }
-.rv-topics { color: var(--ink-2); }
 
-/* 文件列表 */
-.file-list { display: flex; flex-direction: column; gap: 8px; }
+/* 最近资料：类型是文字，不是彩色角标 */
 .file-item {
   display: flex; align-items: center; gap: 12px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  transition: background .15s;
+  padding: 8px 20px;
+  border-top: 1px solid var(--line-1);
+  cursor: pointer; transition: background-color 0.15s;
 }
 .file-item:hover { background: var(--brand-7); }
-.file-icon {
-  width: 36px; height: 36px; border-radius: 10px;
-  background: var(--brand-6); color: var(--brand);
-  display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
+.ext-badge {
+  flex-shrink: 0; min-width: 40px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+  color: var(--ink-3);
 }
 .file-main { flex: 1; min-width: 0; }
-.file-name { font-size: 13.5px; font-weight: 600; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.file-course { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.file-name {
+  font-size: 13.5px; font-weight: 500; color: var(--ink-1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.file-course { font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
 
 /* 响应式 */
-@media (max-width: 1100px) {
-  .stats { grid-template-columns: repeat(2, 1fr); }
-  .quick-grid { grid-template-columns: repeat(2, 1fr); }
+@media (max-width: 1080px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two-col { grid-template-columns: 1fr; }
 }
-@media (max-width: 600px) {
-  .hero { flex-direction: column; align-items: flex-start; padding: 24px 20px; }
-  .hero-right { width: 100%; justify-content: space-between; }
-  .stat-num { font-size: 36px; }
-  .hero-illust { display: none; }
+@media (max-width: 640px) {
+  .page-head { padding-right: 46px; }
+  .greet { font-size: 19px; }
+  .head-actions { width: 100%; }
+  .head-actions :deep(.el-button) { flex: 1; }
+  .stat { padding: 14px 16px; }
+  .briefing-card, .col-card { padding-left: 16px; padding-right: 16px; }
+  .brief-actions, .ddl-list, .review-list, .file-list { margin: 0 -16px; }
+  .brief-act, .ddl-item, .review-item { padding-left: 16px; padding-right: 16px; }
+  .file-item { padding-left: 16px; padding-right: 16px; }
 }
 </style>

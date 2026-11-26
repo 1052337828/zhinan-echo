@@ -1,10 +1,15 @@
-"""文档解析：PDF / DOCX / PPTX / TXT / Markdown / 图片(OCR可选)。
+"""文档解析：PDF / DOCX / PPTX / TXT / Markdown / 图片(OCR可选) / 旧版 DOC / PPT。
 
 解析产出全文 + 章节结构 outline（用于复习知识树与引用定位），再按章节分块。
+
+诚实原则：取不到正文就让 ParsedDoc.text 为空，并在 note 里写明原因，由入库环节如实告诉用户。
+以前的做法是用「文件名 + 大小 + 路径」拼一段占位文本冒充正文：资料库里写着「已解析归档」，
+实际什么都搜不到，占位文本还会进检索索引、被当成引用来源。资料库越大，这种空壳越误导人。
 """
 import logging
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 
 logger = logging.getLogger("zhinan.parser")
@@ -20,6 +25,7 @@ class ParsedDoc:
     outline: list[dict] = field(default_factory=list)   # [{title, page, section}]
     pages: dict[int, str] = field(default_factory=dict)  # page -> text
     ocr_used: bool = False
+    note: str = ""      # 没取到正文时给用户看的原因；取到了正文就为空
 
     def page_of(self, offset: int) -> int:
         """根据全文偏移定位页码。"""
@@ -33,19 +39,26 @@ class ParsedDoc:
 
 def parse_pdf(path: str) -> ParsedDoc:
     import pymupdf  # PyMuPDF 新包名
-
     doc = ParsedDoc()
-    total_chars = 0
+    has_images = False
+    ocr_failed = False
     try:
         with pymupdf.open(path) as pdf:
+            if pdf.needs_pass:
+                return ParsedDoc(note="这份 PDF 设了打开密码")
             total_pages = len(pdf)
             for i, page in enumerate(pdf, start=1):
                 txt = page.get_text("text").strip()
-                if not txt and _ocr_available():
-                    txt = _run_ocr_page(page)
-                    doc.ocr_used = True
+                if not txt:
+                    has_images = has_images or bool(page.get_images())
+                    if _ocr_available() and not ocr_failed:
+                        try:
+                            txt = _run_ocr_page(page)
+                            doc.ocr_used = True
+                        except Exception as exc:  # noqa: BLE001
+                            ocr_failed = True
+                            logger.warning("PDF 第 %s 页 OCR 失败：%s: %s", i, type(exc).__name__, exc)
                 doc.pages[i] = txt
-                total_chars += len(txt)
                 # 用字号识别标题行
                 for block in page.get_text("dict")["blocks"]:
                     for line in block.get("lines", []):
@@ -56,30 +69,41 @@ def parse_pdf(path: str) -> ParsedDoc:
                         if _looks_like_heading(line_text) and max(sizes) >= 14 and len(line_text) <= 40:
                             doc.outline.append({"title": line_text, "page": i, "section": line_text})
                 if doc.ocr_used:
-                    break  # OCR 模式下剩余页按图片整页处理
+                    break  # OCR 很慢：后面的页统一在下面按图片整页处理
             if doc.ocr_used:
                 for i in range(1, total_pages + 1):
-                    if i not in doc.pages:
-                        page = pdf[i - 1]
-                        pix = page.get_pixmap(dpi=150)
-                        import tempfile
-                        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-                            pix.save(f.name)
-                            doc.pages[i] = _run_ocr_image(f.name)
-                            os.unlink(f.name)
+                    if i in doc.pages:
+                        continue
+                    try:
+                        doc.pages[i] = _run_ocr_page(pdf[i - 1])
+                    except Exception as exc:  # noqa: BLE001
+                        ocr_failed = True
+                        logger.warning("PDF 第 %s 页 OCR 失败：%s: %s", i, type(exc).__name__, exc)
+                        break
     except Exception as exc:  # noqa: BLE001
-        logger.warning("PDF 打开失败，降级为「元数据占位条目」：%s → %s", os.path.basename(path), exc)
-        return metadata_fallback_parsedoc(path, "pdf")
+        logger.warning("PDF 打不开，读不出正文：%s → %s: %s",
+                       os.path.basename(path), type(exc).__name__, exc)
+        return ParsedDoc(note="PDF 打不开，可能已经损坏或不是标准的 PDF 文件")
 
     doc.text = "\n".join(doc.pages.get(i, "") for i in sorted(doc.pages))
-
-    # 检测「几乎空白的扫描版 PDF」：非空白字符极少且 OCR 不可用
     non_ws = len(re.sub(r"\s+", "", doc.text))
-    if non_ws < 100 and not doc.ocr_used and not _ocr_available():
-        logger.warning("PDF %s 抽取文本极少（仅 %d 非空白字符），疑似扫描版且未装 OCR，降级为「元数据占位条目」。",
-                       os.path.basename(path), non_ws)
-        return metadata_fallback_parsedoc(path, "pdf_scan")
+    if non_ws == 0 or (len(doc.pages) > 1 and non_ws / len(doc.pages) < 10):
+        # 纯图片页、或者每页只有页码这类零星文字：按「没有正文」处理，不拿几行页码充数
+        doc.text = ""
+        return ParsedDoc(note=_pdf_note(doc, non_ws, has_images))
     return doc
+
+
+def _pdf_note(doc: ParsedDoc, non_ws: int, has_images: bool) -> str:
+    """PDF 没有正文时，给出最贴近的原因。"""
+    if doc.ocr_used:
+        return "OCR 没有从这份 PDF 里识别出文字"
+    if non_ws == 0 and not has_images:
+        return "这份 PDF 里没有可复制的文字"
+    reason = "每一页只有页码之类的零星文字，多半是扫描件" if non_ws else "没有文字层，多半是扫描件（每页都是图片）"
+    if not _ocr_available():
+        reason += "；服务器没有安装 OCR 引擎，读不出图片里的文字"
+    return reason
 
 
 def parse_docx(path: str) -> ParsedDoc:
@@ -88,19 +112,34 @@ def parse_docx(path: str) -> ParsedDoc:
         from docx import Document
         d = Document(path)
     except Exception as exc:  # noqa: BLE001
-        # 结构损坏的 docx：如 _rels 引用了不存在的部件（WPS 自定义 UI 残留），降级占位
-        logger.warning("DOCX 打开失败（%s），降级为「元数据占位条目」：%s → %s",
-                       type(exc).__name__, os.path.basename(path), exc)
-        return metadata_fallback_parsedoc(path, "docx")
-    page = 1
+        # 结构损坏的 docx：如 _rels 引用了不存在的部件（WPS 自定义 UI 残留）
+        logger.warning("DOCX 打不开：%s → %s: %s", os.path.basename(path), type(exc).__name__, exc)
+        return ParsedDoc(note="Word 文档打不开，可能已经损坏、不是标准的 .docx，或者设了密码")
+    lines: list[str] = []
     for para in d.paragraphs:
         style = (para.style.name or "").lower()
         text = para.text.strip()
         if not text:
             continue
         if "heading" in style or "标题" in style:
-            doc.outline.append({"title": text, "page": page, "section": text})
-        doc.text += text + "\n"
+            doc.outline.append({"title": text, "page": 1, "section": text})
+        lines.append(text)
+    # 表格里的字也算正文：课表、成绩单、试卷的得分点经常只出现在表格里
+    for table in d.tables:
+        for row in table.rows:
+            cells, seen = [], []
+            for cell in row.cells:
+                tc = getattr(cell, "_tc", None)
+                if tc is not None and any(tc is s for s in seen):
+                    continue            # 合并单元格会在同一行里重复出现
+                seen.append(tc)
+                if cell.text.strip():
+                    cells.append(cell.text.strip())
+            if cells:
+                lines.append("\t".join(cells))
+    doc.text = "\n".join(lines)
+    if not doc.text.strip():
+        return ParsedDoc(note="Word 文档里没有可复制的文字（可能只有图片）")
     doc.pages[1] = doc.text
     return doc
 
@@ -111,173 +150,93 @@ def parse_pptx(path: str) -> ParsedDoc:
         from pptx import Presentation
         prs = Presentation(path)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("PPTX 打开失败（%s），降级为「元数据占位条目」：%s → %s",
-                       type(exc).__name__, os.path.basename(path), exc)
-        return metadata_fallback_parsedoc(path, "pptx")
+        logger.warning("PPTX 打不开：%s → %s: %s", os.path.basename(path), type(exc).__name__, exc)
+        return ParsedDoc(note="PPT 打不开，可能已经损坏、不是标准的 .pptx，或者设了密码")
     for i, slide in enumerate(prs.slides, start=1):
-        lines = []
-        title = ""
-        for shape in slide.shapes:
-            if not shape.has_text_frame:
-                continue
+        lines = _slide_texts(slide.shapes)
+        try:
+            # 演讲者备注：一页只有几个词的幻灯片，讲稿往往才是有用的内容
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+                note = slide.notes_slide.notes_text_frame.text.strip()
+                if note:
+                    lines.append(note)
+        except Exception:  # noqa: BLE001
+            pass
+        if lines:
+            doc.outline.append({"title": lines[0], "page": i, "section": lines[0]})
+        doc.pages[i] = "\n".join(lines)
+    doc.text = "\n".join(doc.pages.get(i, "") for i in sorted(doc.pages))
+    if not doc.text.strip():
+        return ParsedDoc(note="PPT 里没有可复制的文字（可能只有图片）")
+    return doc
+
+
+def _slide_texts(shapes) -> list[str]:
+    """一页幻灯片上的全部文字：文本框、表格，组合形状里的也要递归取出来。"""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    lines: list[str] = []
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            lines.extend(_slide_texts(shape.shapes))
+            continue
+        if getattr(shape, "has_text_frame", False):
             for para in shape.text_frame.paragraphs:
                 t = "".join(run.text for run in para.runs).strip()
                 if t:
                     lines.append(t)
-        if lines:
-            title = lines[0]
-            doc.outline.append({"title": title, "page": i, "section": title})
-        doc.pages[i] = "\n".join(lines)
-    doc.text = "\n".join(doc.pages.get(i, "") for i in sorted(doc.pages))
-    return doc
+        if getattr(shape, "has_table", False):
+            for row in shape.table.rows:
+                cells = [c.text.strip() for c in row.cells]
+                if any(cells):
+                    lines.append("\t".join(cells))
+    return lines
 
 
 def parse_plain(path: str) -> ParsedDoc:
     doc = ParsedDoc()
-    with open(path, encoding="utf-8", errors="ignore") as f:
-        doc.text = f.read()
-    for m in re.finditer(r"^#{1,4}\s+(.+)$", doc.text, re.M):
+    with open(path, "rb") as f:
+        raw = f.read()
+    text = None
+    # Windows 记事本导出的中文 TXT 多半是 GBK；带 BOM 的才是 UTF-16
+    if not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        for enc in ("utf-8-sig", "gb18030"):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+    if text is None:
+        text = raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8",
+                          errors="ignore")
+    doc.text = text
+    for m in re.finditer(r"^#{1,4}\s+(.+)$", text, re.M):
         doc.outline.append({"title": m.group(1).strip(), "page": 1, "section": m.group(1).strip()})
     doc.pages[1] = doc.text
+    if not doc.text.strip():
+        return ParsedDoc(note="文本文件是空的，或者只有空白")
     return doc
 
 
 def parse_image(path: str) -> ParsedDoc:
+    if not _ocr_available():
+        return ParsedDoc(note="图片里的文字需要 OCR 识别，服务器没有安装 OCR 引擎")
     doc = ParsedDoc()
-    if _ocr_available():
-        doc.pages[1] = _run_ocr_image(path)
-        doc.ocr_used = True
-    else:
-        doc.pages[1] = ""
+    try:
+        doc.pages[1] = _run_ocr_image(path).strip()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("图片 OCR 失败：%s → %s: %s", os.path.basename(path), type(exc).__name__, exc)
+        return ParsedDoc(note="图片识别（OCR）失败，没有取到文字")
     doc.text = doc.pages[1]
+    doc.ocr_used = True
     if not doc.text.strip():
-        # OCR 无文字或 OCR 未安装 → 方案 C：以文件名 + 路径元数据作为一段可检索文本
-        logger.warning("图片 %s 未提取到文字，降级为「元数据占位条目」入库。",
-                       os.path.basename(path))
-        return metadata_fallback_parsedoc(path, "image")
+        return ParsedDoc(note="OCR 没有从图片里识别出文字")
     return doc
 
 
-# -------------------- 元数据占位条目（方案 C 的降级兜底） --------------------
-def metadata_fallback_parsedoc(path: str, kind: str) -> ParsedDoc:
-    """为无法完整解析的文件生成一段元数据描述，保证至少能被关键词命中。
-
-    生成的文本包含：课程名、子分类（期末试卷/课件/…）、文件名、大小、格式说明。
-    outline 第一项用文件名做标题，分块器会按「元数据 + 章节」切出 1~2 个可检索 chunk。
-    """
-    try:
-        size_bytes = os.path.getsize(path)
-        size_mb = size_bytes / 1024 / 1024
-        size_str = f"{size_mb:.2f}MB" if size_mb >= 1 else f"{size_bytes/1024:.1f}KB"
-    except OSError:
-        size_bytes, size_str = 0, "未知"
-    folder_parts = [p for p in os.path.normpath(path).split(os.sep) if p]
-    try:
-        idx = folder_parts.index("学习资料")
-        course = folder_parts[idx + 1] if idx + 1 < len(folder_parts) else ""
-        subcat = folder_parts[idx + 2] if idx + 2 < len(folder_parts) else ""
-    except ValueError:
-        course, subcat = "", ""
-    filename = os.path.basename(path)
-    ext = os.path.splitext(filename)[1].lstrip(".").upper()
-
-    kind_label = {
-        "doc": "Microsoft Word 97-2003 文档(.doc)",
-        "ppt": "Microsoft PowerPoint 97-2003 演示文档(.ppt)",
-        "image": "图片资料（JPG/PNG 扫描件或讲义照片）",
-        "pdf": "PDF 文档（打开失败或结构损坏）",
-        "pdf_scan": "扫描版 PDF（纯图片页，当前环境缺少 OCR 引擎无法提取文字）",
-        "docx": "Word 文档(.docx，文件结构损坏或自定义扩展部件缺失，无法正常读取正文)",
-        "pptx": "PowerPoint 文档(.pptx，文件结构损坏或自定义扩展部件缺失，无法正常读取正文)",
-    }.get(kind, f"{kind} 文档")
-
-    course_line = f"所属课程：{course}" if course else "所属课程：未分类"
-    sub_line = f"资料分类：{subcat}" if subcat else "资料分类：学习资料"
-
-    # 推断 doc_type
-    name_lower = filename.lower()
-    doc_type = "学习资料"
-    if any(k in filename for k in ("期末", "试卷", "A卷", "B卷", "VC201", "print")):
-        doc_type = "期末试卷 / 期末练习题"
-    elif any(k in filename for k in ("答案", "解答", "解析", "参考答案")):
-        doc_type = "习题参考答案 / 解析"
-    elif any(k in filename for k in ("复习", "笔记", "汇总", "知识点", "总结", "提纲")):
-        doc_type = "复习笔记 / 知识点汇总"
-    elif any(k in name_lower for k in ("ppt", "课件", "chapter", "ch.")) or "第" in filename and "章" in filename:
-        doc_type = "课程课件"
-    elif any(k in filename for k in ("实验", "Experiment", "Lab")):
-        doc_type = "实验报告 / 实验指导"
-    elif any(k in filename for k in ("作业", "习题集")):
-        doc_type = "课程作业 / 习题"
-
-    note = (
-        "说明：本文件在当前运行环境下未能抽取正文（可能是老版 .doc/.ppt 格式，或图片资料未装 OCR 引擎）。"
-        "以下仅为文件元数据，作为知识库的占位条目，便于你在聊天中按文件名、课程、资料类型检索到它；"
-        "若需正文内容，请把 .doc/.ppt 另存为 .docx/.pptx，或安装 pywin32 + Microsoft Office、paddleocr。"
-    )
-
-    text_lines = [
-        f"【{kind_label} 占位条目】 {filename}",
-        course_line,
-        f"资料类型：{doc_type}",
-        sub_line,
-        f"原始文件名：{filename}",
-        f"文件格式：{ext}",
-        f"文件大小：{size_str}（{size_bytes} bytes）",
-        f"课程下所属子目录：{subcat or filename}",
-        note,
-    ]
-    text = "\n".join(text_lines)
-
-    title = f"{filename}（{course or '未分类'}-{doc_type}）"
-    return ParsedDoc(
-        text=text,
-        outline=[{"title": title, "level": 1, "page": 1}],
-        pages={1: text},
-        ocr_used=False,
-    )
-
-
-def _ocr_available() -> bool:
-    try:
-        import paddleocr  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
-def _run_ocr_page(page) -> str:
-    import tempfile
-    pix = page.get_pixmap(dpi=150)
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-        pix.save(f.name)
-        text = _run_ocr_image(f.name)
-        os.unlink(f.name)
-    return text
-
-
-def _run_ocr_image(path: str) -> str:
-    from paddleocr import PaddleOCR
-    ocr = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
-    result = ocr.ocr(path, cls=True)
-    lines = []
-    for item in (result[0] or []):
-        try:
-            lines.append(item[1][0])
-        except (TypeError, IndexError):
-            continue
-    return "\n".join(lines)
-
-
-def _looks_like_heading(text: str) -> bool:
-    return bool(re.match(r"^(第?[一二三四五六七八九十百\d]+[章节讲单元部分篇]|\d+(\.\d+)*\s+\S+|[一二三四五六七八九十]+[、.．]\S+)", text))
-
-
-# -------------------- 老版 .doc / .ppt 解析（Windows + Office 优先，否则降级） --------------------
+# -------------------- 旧版 .doc / .ppt：只有 Windows + Office 才转得了 --------------------
 def _office_to_temp(path: str, target_ext: str) -> str:
     """用本机 Microsoft Office（通过 pywin32/win32com）把旧版 .doc/.ppt 另存为 docx/pptx。
-    成功返回临时文件路径；失败抛出 ValueError。"""
-    import tempfile
+    成功返回临时文件路径；失败抛出 ValueError（只写进日志，不回给用户）。"""
     ext = os.path.splitext(path)[1].lower()
     if target_ext == ".docx" and ext != ".doc":
         raise ValueError(f"仅支持 .doc 转 .docx：{ext}")
@@ -286,10 +245,7 @@ def _office_to_temp(path: str, target_ext: str) -> str:
     try:
         import win32com.client  # type: ignore
     except Exception as exc:  # noqa: BLE001
-        raise ValueError(
-            f"未安装 pywin32，无法直接解析 {ext}。请 `pip install pywin32` 并确保本机已安装 Microsoft Word/PowerPoint，"
-            f"或先把 {ext} 手动另存为 {target_ext} 再上传。"
-        ) from exc
+        raise ValueError(f"未安装 pywin32：{type(exc).__name__}") from exc
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=target_ext)
     tmp.close()
     try:
@@ -297,16 +253,16 @@ def _office_to_temp(path: str, target_ext: str) -> str:
             word = win32com.client.DispatchEx("Word.Application")
             word.Visible = False
             try:
-                doc = word.Documents.Open(os.path.abspath(path))
-                doc.SaveAs(tmp.name, FileFormat=16)  # 16 = wdFormatDocumentDefault (.docx)
-                doc.Close(False)
+                d = word.Documents.Open(os.path.abspath(path))
+                d.SaveAs(tmp.name, FileFormat=16)  # 16 = wdFormatDocumentDefault (.docx)
+                d.Close(False)
             finally:
                 word.Quit()
         else:
             ppt = win32com.client.DispatchEx("PowerPoint.Application")
             try:
                 pres = ppt.Presentations.Open(os.path.abspath(path), WithWindow=False)
-                pres.SaveAs(tmp.name, 24)  # 24 = ppSaveAsOpenXMLPresentation (.pptx)
+                pres.SaveAs(tmp.name, 24)      # 24 = ppSaveAsOpenXMLPresentation (.pptx)
                 pres.Close()
             finally:
                 try:
@@ -318,115 +274,44 @@ def _office_to_temp(path: str, target_ext: str) -> str:
             os.unlink(tmp.name)
         except OSError:
             pass
-        raise ValueError(
-            f"本机 Office 转换 {ext}→{target_ext} 失败：{exc}。"
-            f"请确认 Microsoft Office 已正确安装并激活，或改用转换后的 {target_ext}。"
-        ) from exc
+        raise ValueError(f"本机 Office 转换失败：{type(exc).__name__}") from exc
     return tmp.name
 
 
-def _read_ole_doc_fallback(path: str) -> str:
-    """不依赖 Office：用 olefile 读 .doc 的 WordDocument 流文本（效果有限，仅兜底）。"""
-    try:
-        import olefile  # type: ignore
-    except Exception as exc:  # noqa: BLE001
-        raise ValueError("未安装 olefile，无法解析 .doc。请 `pip install olefile` 或安装 Microsoft Word。") from exc
-    if not olefile.isOleFile(path):
-        raise ValueError("非 OLE 文件，不是有效的 .doc。")
-    with olefile.OleFileIO(path) as ole:
-        if not ole.exists("WordDocument"):
-            raise ValueError("不包含 WordDocument 流。")
-        raw = ole.openstream("WordDocument").read()
-    # 以 utf-16-le 解码纯文本段（会夹杂元数据，但规则标签足以应付）
-    try:
-        text = raw.decode("utf-16-le", errors="ignore")
-    except Exception:  # noqa: BLE001
-        text = raw.decode("gb18030", errors="ignore")
-    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
-    text = re.sub(r"\s{3,}", "\n", text)
-    return text.strip()
-
-
-def _read_ole_ppt_fallback(path: str) -> str:
-    """不依赖 Office：用 olefile 读 .ppt 的 User Strings / Current User Streams（效果有限）。"""
-    try:
-        import olefile  # type: ignore
-    except Exception as exc:  # noqa: BLE001
-        raise ValueError("未安装 olefile，无法解析 .ppt。请 `pip install olefile` 或安装 Microsoft PowerPoint。") from exc
-    if not olefile.isOleFile(path):
-        raise ValueError("非 OLE 文件，不是有效的 .ppt。")
-    texts = []
-    with olefile.OleFileIO(path) as ole:
-        for st in ole.listdir():
-            name = "/".join(st)
-            low = name.lower()
-            if any(k in low for k in ("current user", "user strings", "powerpoint document", "utf8", "unicode")):
-                try:
-                    raw = ole.openstream(st).read()
-                except Exception:  # noqa: BLE001
-                    continue
-                for enc in ("utf-16-le", "utf-8", "gb18030"):
-                    try:
-                        t = raw.decode(enc, errors="ignore")
-                    except Exception:  # noqa: BLE001
-                        continue
-                    t = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", t)
-                    t = re.sub(r" {2,}", " ", t).strip()
-                    if len(t) > 30:
-                        texts.append(t)
-                        break
-    joined = "\n".join(t for t in texts if t)
-    if len(joined) < 40:
-        raise ValueError("PPT OLE 兜底提取内容过少，请安装 Microsoft PowerPoint 以获得完整内容。")
-    return joined
-
-
 def parse_doc(path: str) -> ParsedDoc:
-    """解析 .doc：优先 Office→docx，其次 olefile 兜底文本，都失败时降级为元数据占位条目（方案C）。"""
-    # 路径 1：Office 转 docx → 复用 parse_docx
+    """旧版 .doc：能转就转（仅 Windows + Office），转不了就如实说读不出，不再拼占位文本。"""
     tmp_path: str | None = None
     try:
         tmp_path = _office_to_temp(path, ".docx")
-        doc = parse_docx(tmp_path)
-        return doc
+        return parse_docx(tmp_path)
     except ValueError as first:
-        logger.warning("Word 转换失败，尝试 olefile 兜底：%s", first)
+        logger.info(".doc 转换没有成功：%s", first)
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-    # 路径 2：olefile 兜底
-    try:
-        text = _read_ole_doc_fallback(path)
-        return ParsedDoc(text=text, outline=[], pages={1: text}, ocr_used=False)
-    except ValueError as second:
-        logger.warning("olefile doc 兜底失败，降级为「元数据占位条目」入库：%s", second)
-        return metadata_fallback_parsedoc(path, "doc")
+    return ParsedDoc(note="旧版 .doc 格式读不出正文：需要 Microsoft Office 转存（服务器不是 Windows 或没装 Office），"
+                         "请先另存为 .docx 再上传")
 
 
 def parse_ppt(path: str) -> ParsedDoc:
-    """解析 .ppt：优先 Office→pptx，其次 olefile 兜底，都失败时降级为元数据占位条目（方案C）。"""
+    """旧版 .ppt：同上。"""
     tmp_path: str | None = None
     try:
         tmp_path = _office_to_temp(path, ".pptx")
-        doc = parse_pptx(tmp_path)
-        return doc
+        return parse_pptx(tmp_path)
     except ValueError as first:
-        logger.warning("PowerPoint 转换失败，尝试 olefile 兜底：%s", first)
+        logger.info(".ppt 转换没有成功：%s", first)
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-    try:
-        text = _read_ole_ppt_fallback(path)
-        return ParsedDoc(text=text, outline=[], pages={1: text}, ocr_used=False)
-    except ValueError as second:
-        logger.warning("olefile ppt 兜底失败，降级为「元数据占位条目」入库：%s", second)
-        return metadata_fallback_parsedoc(path, "ppt")
+    return ParsedDoc(note="旧版 .ppt 格式读不出正文：需要 Microsoft Office 转存（服务器不是 Windows 或没装 Office），"
+                         "请先另存为 .pptx 再上传")
 
 
 PARSERS = {
@@ -440,28 +325,23 @@ PARSERS = {
 
 
 def parse_file(path: str) -> ParsedDoc:
+    """解析一份文件。取不到正文不抛异常：text 为空、note 写明原因，交给入库环节如实反馈。"""
     ext = os.path.splitext(path)[1].lower()
     parser = PARSERS.get(ext)
     if parser is None:
-        raise ValueError(f"暂不支持的文件格式：{ext}")
-    doc = parser(path)
-    # 统一最终兜底：任何解析结果 text 几乎为空时，都走元数据占位，保证上层不出现"课程=未分类"的最兜底形式
-    if doc is None:
-        doc = ParsedDoc()
-    if len(re.sub(r"\s+", "", doc.text or "")) < 40 and ext in {".pdf", ".docx", ".pptx", ".txt", ".md"}:
-        logger.warning("parse_file 最终文本极少，走统一元数据占位：%s", os.path.basename(path))
-        kind = {"pdf": "pdf_scan", "docx": "docx", "pptx": "pptx"}.get(ext, ext.lstrip("."))
-        doc = metadata_fallback_parsedoc(path, kind)
-    return doc
+        raise ValueError(f"暂不支持的文件格式：{ext or '(无扩展名)'}")
+    return parser(path)
 
 
 # ---------------- 分块 ----------------
 
 def chunk_document(parsed: ParsedDoc, max_len: int = 600, overlap: int = 80) -> list[dict]:
-    """按章节切块：无章节结构时按滑动窗口。每块 {text, page, section}。"""
+    """按章节切块：无章节结构时按滑动窗口。每块 {text, page, section}。
+
+    第一个标题之前的开篇内容（封面说明、前言、导言）也要切进来——以前直接丢掉了。
+    """
     chunks: list[dict] = []
     positions = []
-    # 以全文偏移为锚，把 outline 变成区间
     search_from = 0
     for item in parsed.outline:
         idx = parsed.text.find(item["title"], search_from)
@@ -469,20 +349,22 @@ def chunk_document(parsed: ParsedDoc, max_len: int = 600, overlap: int = 80) -> 
             continue
         positions.append((idx, item["section"]))
         search_from = idx + 1
+    if not positions or positions[0][0] > 0:
+        positions.insert(0, (0, ""))     # 第一个标题前面的内容单独成段
     positions.append((len(parsed.text), None))
-
     for i in range(len(positions) - 1):
         start, section = positions[i]
         end = positions[i + 1][0]
         seg = parsed.text[start:end].strip()
         if not seg:
             continue
+        cursor = 0
         for piece in _split_long(seg, max_len, overlap):
-            chunks.append({"text": piece, "section": section or "", "page": parsed.page_of(start)})
-    if not chunks:  # 无任何章节结构
-        for piece in _split_long(parsed.text, max_len, overlap):
-            offset = parsed.text.find(piece[:30])
-            chunks.append({"text": piece, "section": "", "page": parsed.page_of(max(offset, 0))})
+            # 块在原文里的位置决定页码：引用里的「第 N 页」要能对上原文
+            at = seg.find(piece, cursor)
+            if at >= 0:
+                cursor = at
+            chunks.append({"text": piece, "section": section or "", "page": parsed.page_of(start + max(at, 0))})
     return chunks
 
 
@@ -505,3 +387,52 @@ def _split_long(text: str, max_len: int, overlap: int) -> list[str]:
             break
         start = max(end - overlap, start + 1)
     return [p for p in pieces if p]
+
+
+# ---------------- OCR ----------------
+_OCR = None
+
+
+def _ocr_available() -> bool:
+    try:
+        import paddleocr  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _ocr_engine():
+    """OCR 引擎只初始化一次：以前每识别一页都重新加载一次模型，多页 PDF 慢得没法用。"""
+    global _OCR
+    if _OCR is None:
+        from paddleocr import PaddleOCR
+        try:
+            _OCR = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
+        except TypeError:       # 新版 paddleocr 去掉了 show_log 参数
+            _OCR = PaddleOCR(use_angle_cls=True, lang="ch")
+    return _OCR
+
+
+def _run_ocr_page(page) -> str:
+    pix = page.get_pixmap(dpi=150)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        pix.save(f.name)
+        try:
+            return _run_ocr_image(f.name)
+        finally:
+            os.unlink(f.name)
+
+
+def _run_ocr_image(path: str) -> str:
+    result = _ocr_engine().ocr(path, cls=True)
+    lines = []
+    for item in (result[0] or []):
+        try:
+            lines.append(item[1][0])
+        except (TypeError, IndexError):
+            continue
+    return "\n".join(lines)
+
+
+def _looks_like_heading(text: str) -> bool:
+    return bool(re.match(r"^(第?[一二三四五六七八九十百\d]+[章节讲单元部分篇]|\d+(\.\d+)*\s+\S+|[一二三四五六七八九十]+[、.．]\S+)", text))

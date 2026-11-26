@@ -1,0 +1,3 @@
+# 开发与测试用的依赖：pip install -r requirements-dev.txt
+-r requirements.txt
+pytest==9.2.0

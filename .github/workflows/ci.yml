@@ -1,0 +1,59 @@
+# 持续集成：每次推送 / 提 PR 自动跑一遍。
+# 后端在两个 Python 版本上跑——3.10 是线上服务器的版本，3.13 是开发与评测用的版本；
+# 前端做类型检查、单元测试和构建。全部不调用真实模型，几分钟内跑完。
+name: CI
+
+on:
+  push:
+    branches: [main, agent-foundation]
+  pull_request:
+
+jobs:
+  backend:
+    name: 后端 · Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: 安装依赖
+        run: pip install -r requirements-dev.txt
+      - name: 单元测试与接口测试
+        run: python -m pytest tests -q
+      - name: 智能体机制测试（不调用模型）
+        run: python -m evals.run_evals --mode mechanics
+      - name: 智能体行为评测 · 规则模式（不调用模型）
+        run: python -m evals.run_evals --mode rule
+
+  frontend:
+    name: 前端
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      # 前端依赖里的 pdfjs-dist 要求 Node 22.13 以上，Node 20 已停止维护
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装依赖
+        run: npm ci
+      - name: 类型检查
+        run: npm run typecheck
+      - name: 单元测试（Markdown 渲染与 XSS 回归）
+        run: npm test
+      - name: 构建
+        run: npm run build

@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
+import { broadcast } from './echoBus'
 
 const props = defineProps<{
   modelValue: boolean
@@ -71,6 +72,7 @@ async function saveProfile() {
     })
     emit('update:nickname', res.nickname || nick.value)
     emit('update:avatar', res.avatar || avatar.value)
+    broadcast('profile', 'UserProfile')
     ElMessage.success('资料已更新')
     visible.value = false
   } finally {
@@ -85,8 +87,8 @@ async function changePassword() {
   if (pwForm.value.new_password !== pwForm.value.confirm) {
     ElMessage.error('两次输入的新密码不一致'); return
   }
-  if (pwForm.value.new_password.length < 6) {
-    ElMessage.warning('新密码至少 6 位'); return
+  if (pwForm.value.new_password.length < 8) {
+    ElMessage.warning('新密码至少 8 位'); return
   }
   pwLoading.value = true
   try {
@@ -134,14 +136,13 @@ function doLogout() {
       <el-button
         type="primary"
         :loading="loading"
+        class="btn-block btn-save"
         @click="saveProfile"
-        round
-        style="width:100%;margin-top:8px"
       >
         保存资料
       </el-button>
 
-      <el-divider />
+      <el-divider class="profile-divider" />
 
       <!-- 改密码 -->
       <div class="pw-toggle" @click="showPw = !showPw">
@@ -166,17 +167,16 @@ function doLogout() {
         <el-button
           type="primary"
           :loading="pwLoading"
+          class="btn-block"
           @click="changePassword"
-          round
-          style="width:100%"
         >
           确认修改
         </el-button>
       </div>
 
-      <el-divider />
+      <el-divider class="profile-divider" />
 
-      <el-button type="danger" plain round style="width:100%" @click="doLogout">
+      <el-button type="danger" text class="btn-block logout-btn" @click="doLogout">
         <el-icon><SwitchButton /></el-icon> 退出登录
       </el-button>
     </div>
@@ -184,51 +184,57 @@ function doLogout() {
 </template>
 
 <style scoped>
-.profile-wrap { padding: 4px 4px 0; }
+.profile-wrap { padding: 2px 2px 0; }
 .avatar-section {
   text-align: center;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
   cursor: pointer;
 }
 .avatar-circle {
-  width: 80px; height: 80px;
+  width: 72px; height: 72px;
   border-radius: 50%;
-  margin: 0 auto 8px;
-  background: linear-gradient(135deg, var(--brand-4), var(--brand));
+  margin: 0 auto 10px;
+  background: var(--brand);
   color: #fff;
-  font-size: 32px;
-  font-weight: 700;
+  font-size: 26px;
+  font-weight: 600;
   display: flex; align-items: center; justify-content: center;
   overflow: hidden;
-  box-shadow: var(--sh-btn);
-  border: 3px solid #fff;
 }
 .avatar-circle img { width: 100%; height: 100%; object-fit: cover; }
 .avatar-hint { font-size: 12px; color: var(--ink-3); }
+.avatar-section:hover .avatar-hint { color: var(--brand); }
 
 .form-row { margin-bottom: 14px; }
 .form-row label {
   display: block;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--ink-2);
   margin-bottom: 6px;
 }
+.btn-block { width: 100%; }
+.btn-save { margin-top: 8px; }
+.profile-divider { margin: 18px 0; }
+.logout-btn { margin-top: 2px; }
+
 .pw-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
   cursor: pointer;
-  padding: 8px 0;
+  padding: 10px 0;
   color: var(--ink-1);
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
 }
+.pw-toggle:hover { color: var(--brand); }
 .pw-form {
-  padding-top: 8px;
-  animation: slide .2s ease;
+  padding-top: 6px;
+  animation: fade .16s ease;
 }
-@keyframes slide {
-  from { opacity: 0; transform: translateY(-6px); }
-  to { opacity: 1; transform: translateY(0); }
+@keyframes fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 </style>
