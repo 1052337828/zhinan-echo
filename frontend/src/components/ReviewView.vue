@@ -615,6 +615,9 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
+/* 让外层滚动容器承载完整的卡片高度。 */
+.review-wrap > * { flex-shrink: 0; }
+
 /* 顶部 */
 .review-head {
   display: flex; align-items: flex-start; justify-content: space-between;

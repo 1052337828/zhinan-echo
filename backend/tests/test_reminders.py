@@ -79,7 +79,7 @@ def test_ddl_due_in_two_hours_sends_exactly_one_truthful_notification(db):
     assert len(notifications(db, user)) == 1
 
     assert scan(db, user, NOW + timedelta(minutes=61)) == 1         # 进入最后 1 小时：只发这一个档位
-    assert titles(db, user) == ["⏰ 2小时后截止：数据结构作业", "⏰ 1小时后截止：数据结构作业"]
+    assert titles(db, user) == ["⏰ 2小时后截止：数据结构作业", "⏰ 不到1小时截止：数据结构作业"]
     assert db.get(DDL, ddl_id).reminded_list() == ["7d", "3d", "1d", "1h"]
     assert scan(db, user, NOW + timedelta(minutes=62)) == 0
 
@@ -96,15 +96,18 @@ def test_stage_progression_7d_3d_1d_1h(db):
     assert scan(db, user, NOW + timedelta(days=7, hours=23)) == 1  # 还剩 1 小时
     assert scan(db, user, NOW + timedelta(days=7, hours=23, minutes=5)) == 0
 
-    assert titles(db, user) == ["⏰ 一周后截止：数据结构作业", "⏰ 3天后截止：数据结构作业",
-                                "⏰ 明天截止：数据结构作业", "⏰ 1小时后截止：数据结构作业"]
+    assert titles(db, user) == ["⏰ 7天后截止：数据结构作业", "⏰ 3天后截止：数据结构作业",
+                                "⏰ 1天后截止：数据结构作业", "⏰ 1小时后截止：数据结构作业"]
     assert db.get(DDL, ddl.id).reminded_list() == ["7d", "3d", "1d", "1h"]
     assert [n.level for n in notifications(db, user)] == ["warning", "warning", "urgent", "urgent"]
 
 
 @pytest.mark.parametrize("left, expect, forbidden", [
-    (timedelta(days=2), "48小时后截止", ("3天后截止", "明天截止")),
-    (timedelta(days=2, hours=12), "60小时后截止", ("3天后截止",)),     # 隔 2 天：不能说「3天后」
+    (timedelta(days=5), "5天后截止", ("120小时后截止",)),
+    (timedelta(days=1), "1天后截止", ("24小时后截止",)),
+    (timedelta(minutes=30), "不到1小时截止", ("1小时后截止",)),
+    (timedelta(days=2), "2天后截止", ("3天后截止", "明天截止")),
+    (timedelta(days=2, hours=12), "2天后截止", ("3天后截止",)),     # 隔 2 天：不能说「3天后」
     (timedelta(hours=10), "10小时后截止", ("明天截止",)),             # 当天晚上：不能说「明天」
     (timedelta(hours=1, minutes=20), "1小时后截止", ("明天截止",)),
 ])
@@ -118,11 +121,11 @@ def test_labels_tell_the_real_remaining_time(db, left, expect, forbidden):
         assert word not in got[0]
 
 
-def test_due_tomorrow_is_called_tomorrow(db):
+def test_due_tomorrow_in_less_than_a_day_uses_hours(db):
     user = make_user(db)
     make_ddl(db, user, NOW + timedelta(hours=22))                 # 明天早上 8 点
     assert scan(db, user) == 1
-    assert titles(db, user) == ["⏰ 明天截止：数据结构作业"]
+    assert titles(db, user) == ["⏰ 22小时后截止：数据结构作业"]
 
 
 def test_done_ddls_and_bad_reminded_data_are_harmless(db):
@@ -262,7 +265,7 @@ def test_reset_after_postponing_lets_stages_fire_again(db):
     db.commit()
     assert scan(db, user) == 0
     assert scan(db, user, NOW + timedelta(days=3)) == 1           # 还剩 7 天：一周前那一档重新提醒
-    assert titles(db, user) == ["⏰ 48小时后截止：数据结构作业", "⏰ 一周后截止：数据结构作业"]
+    assert titles(db, user) == ["⏰ 2天后截止：数据结构作业", "⏰ 7天后截止：数据结构作业"]
     assert reload(db, ddl_id).reminded_list() == ["7d"]
 
 

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..services.reminders import notification_copy
 from ..models import Course, DDL, DocumentFile, Exam, Notification, ReviewTask, User
 from ..schemas import CourseIn, CourseMergeIn, CoursePatchIn, NotificationReadIn
 from ..security import get_current_user
@@ -165,10 +166,13 @@ def list_notifications(only_unread: bool = False, user: User = Depends(get_curre
     if only_unread:
         q = q.filter_by(read=False)
     items = q.order_by(Notification.id.desc()).limit(50).all()
-    dicts = [{
-        "id": n.id, "level": n.level, "title": n.title, "body": n.body, "read": n.read,
-        "ddl_id": n.ddl_id, "created_at": n.created_at.isoformat() if n.created_at else "",
-    } for n in items]
+    dicts = []
+    for n in items:
+        title, body = notification_copy(n)
+        dicts.append({
+            "id": n.id, "level": n.level, "title": title, "body": body, "read": n.read,
+            "ddl_id": n.ddl_id, "created_at": n.created_at.isoformat() if n.created_at else "",
+        })
     return {"items": dicts, "unread": sum(1 for i in dicts if not i["read"])}
 
 

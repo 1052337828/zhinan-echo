@@ -211,3 +211,95 @@ def test_independent_notify_review_setting_and_email_flag(client: TestClient):
         assert notis[0].title.startswith("今日复习：")
     finally:
         db.close()
+
+
+def test_chat_saves_mixed_attachments_and_ocr_candidates(client, monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from app.routers import chat
+
+    headers = register_user(client)["headers"]
+    image = BytesIO()
+    Image.new("RGB", (40, 30), "white").save(image, format="PNG")
+    due = (datetime.now() + timedelta(days=4)).isoformat()
+    received = []
+
+    async def fake_ocr(db, user, data, ext):
+        label = f"考试 {len(received) + 1}"
+        received.append(label)
+        return {"ocr_text": label, "items": [{"title": label, "due_at": due}]}
+
+    async def fake_agent(db, user, message, history, *, session_id, attachment_context):
+        assert message == "按截图里的日期安排复习"
+        context = json.loads(attachment_context)
+        assert context["已入库文件"] == ["复习笔记.md"]
+        assert [item["text"] for item in context["截图"]] == ["考试 1", "考试 2"]
+        return {"reply": "已收到两份考试通知", "cards": []}
+
+    monkeypatch.setattr(chat, "preview_ocr_image", fake_ocr)
+    monkeypatch.setattr(chat, "run_agent", fake_agent)
+    response = client.post("/api/chat/attachments", headers=headers,
+                           data={"message": "按截图里的日期安排复习"}, files=[
+        ("images", ("notice-a.png", image.getvalue(), "image/png")),
+        ("images", ("notice-b.png", image.getvalue(), "image/png")),
+        ("files", ("复习笔记.md", "# 数据结构\n二叉树的先序、中序、后序与层序遍历。".encode(), "text/markdown")),
+    ])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert "已收到两份考试通知" in result["reply"]
+    assert [card["type"] for card in result["cards"]] == ["files", "ddl_candidates"]
+    assert len(result["cards"][1]["data"]["items"]) == 2
+
+    session = result["session_id"]
+    sessions = client.get("/api/chat/sessions", headers=headers).json()
+    assert sessions[0]["id"] == session
+    history = client.get(f"/api/chat/sessions/{session}/messages", headers=headers).json()
+    assert history[0]["content"] == "按截图里的日期安排复习"
+    attachments = history[0]["cards"][0]["data"]["items"]
+    assert all(item["thumbnail"].startswith("data:image/jpeg;base64,") for item in attachments[:2])
+    assert attachments[2]["file_id"] == result["cards"][0]["data"]["items"][0]["id"]
+    assert history[1]["cards"] == result["cards"]
+
+    other = register_user(client)["headers"]
+    assert client.get(f"/api/chat/sessions/{session}/messages", headers=other).json() == []
+
+
+def test_material_search_with_selected_model_survives_vector_failure(client, monkeypatch):
+    import asyncio
+
+    from app.agent import tools
+    from app.services.retrieval import vector_store
+
+    account = register_user(client)
+    response = client.post("/api/files/upload", headers=account["headers"], files={
+        "files": ("二叉树遍历.md", ("# 二叉树遍历\n"
+                  "二叉树有四种遍历方式。先序访问根节点、左子树和右子树，中序先访问左子树，"
+                  "后序最后访问根节点，层序按从上到下的顺序访问。").encode(), "text/markdown")
+    })
+    assert response.json()["succeeded"] == 1, response.text
+
+    opts = {"model": "selected-model", "api_key": "test-model-key"}
+
+    async def rewrite(prompt, *, model, api_key):
+        assert model == opts["model"] and api_key == opts["api_key"]
+        return {"query": "二叉树 遍历"}
+
+    async def answer(messages, **kwargs):
+        assert "[1]" in messages[1]["content"]
+        return "二叉树有四种遍历方式。[1]"
+
+    def failed_search(*args, **kwargs):
+        raise RuntimeError("vector store unavailable")
+
+    monkeypatch.setattr(tools, "user_llm_options", lambda user: opts)
+    monkeypatch.setattr(tools, "llm_available", lambda user: True)
+    monkeypatch.setattr(tools.llm, "chat_json", rewrite)
+    monkeypatch.setattr(tools.llm, "chat", answer)
+    monkeypatch.setattr(vector_store, "search", failed_search)
+    with SessionLocal() as db:
+        user = db.query(User).filter_by(username=account["username"]).one()
+        result = asyncio.run(tools.handle_rag(db, user, "二叉树有哪些遍历方式？", {}))
+    assert result["cards"][0]["data"]["items"][0]["filename"] == "二叉树遍历.md"
+    assert opts["model"] == "selected-model"

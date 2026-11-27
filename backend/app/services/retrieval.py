@@ -1,14 +1,17 @@
 """混合检索：向量召回 + BM25 召回 → RRF 融合重排（报名表 3.3 双路召回方案）。"""
+import logging
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
 from ..models import Chunk, DocumentFile
 from .embedder import embedder, tokenize_for_local
 from .vector_store import vector_store
+
+logger = logging.getLogger("zhinan.retrieval")
 
 
 @dataclass
@@ -83,8 +86,12 @@ async def hybrid_search(
     chunk_by_id = {c.id: c for c in chunks}
 
     # ---- 路1：向量召回 ----
-    qvec = await embedder.embed([query])
-    vec_hits = vector_store.search(user_id, qvec[0], top_k=vec_recall, course_id=course_id)
+    try:
+        qvec = await embedder.embed([query])
+        vec_hits = vector_store.search(user_id, qvec[0], top_k=vec_recall, course_id=course_id)
+    except Exception:
+        logger.exception("向量检索失败，继续使用关键词检索")
+        vec_hits = []
 
     # ---- 路2：BM25 召回 ----
     docs_tokens = []
@@ -105,10 +112,8 @@ async def hybrid_search(
 
     # ---- RRF 融合 ----
     rrf: dict[int, float] = {}
-    for rank, (cid, score) in enumerate(vec_hits):
+    for rank, (cid, _) in enumerate(vec_hits):
         rrf[cid] = rrf.get(cid, 0.0) + 1.0 / (rrf_k + rank + 1)
-        if cid in chunk_by_id and chunk_by_id[cid].id == cid:
-            pass
     vec_score_map = {cid: s for cid, s in vec_hits}
     for rank, (score, cid) in enumerate(bm25_hits):
         rrf[cid] = rrf.get(cid, 0.0) + 1.0 / (rrf_k + rank + 1)

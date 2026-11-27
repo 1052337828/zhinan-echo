@@ -1,13 +1,18 @@
 """对话路由：智能体主入口（普通接口 + 流式接口）+ 会话历史。"""
 import asyncio
+import base64
+import io
 import json
 import logging
 import time
 from collections import defaultdict, deque
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
+from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..agent.graph import run_agent
 from ..config import settings
@@ -15,6 +20,8 @@ from ..database import SessionLocal, get_db
 from ..models import ChatMessage, ChatSession, User
 from ..schemas import ChatIn, MessageOut
 from ..security import get_current_user
+from .ddl import preview_ocr_image, read_ocr_image
+from .files import MAX_FILES_PER_REQUEST, upload_documents
 
 logger = logging.getLogger("zhinan.chat")
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -42,7 +49,7 @@ def _admit(user_id: int) -> None:
             _turns.pop(uid, None)
 
 
-def _prepare(db: Session, user: User, body: ChatIn):
+def _prepare(db: Session, user: User, body: ChatIn, user_cards: list[dict] | None = None):
     """定位（或新建）会话，取出历史对话，把用户这句话落库。"""
     message = body.message.strip()
     if not message:
@@ -62,7 +69,9 @@ def _prepare(db: Session, user: User, body: ChatIn):
         .order_by(ChatMessage.id.desc()).limit(12).all()
     ][::-1]
 
-    user_msg = ChatMessage(session_id=session.id, user_id=user.id, role="user", content=message)
+    user_msg = ChatMessage(session_id=session.id, user_id=user.id, role="user", content=message,
+                           cards=_dump(user_cards or []))
+    session.updated_at = datetime.now()
     db.add(user_msg)
     db.commit()                                  # 用户这句话先落库：即使后面智能体出错，对话记录里也不会缺了它
     return session, history, user_msg
@@ -95,6 +104,102 @@ async def chat(body: ChatIn, user: User = Depends(get_current_user),
     return MessageOut(session_id=session.id, user_message_id=user_msg.id,
                       assistant_message_id=assistant_msg.id,
                       reply=result["reply"], cards=result["cards"], intent=result.get("intent", ""))
+
+
+def _image_thumbnail(data: bytes) -> str:
+    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as image:
+        if image.width * image.height > 24_000_000:
+            raise HTTPException(400, "图片像素过大，请缩小后重试")
+        image.thumbnail((160, 160))
+        thumbnail = ImageOps.exif_transpose(image).convert("RGB")
+        output = io.BytesIO()
+        thumbnail.save(output, format="JPEG", quality=75)
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+
+@router.post("/attachments")
+async def chat_attachments(
+    message: str = Form("", max_length=8000), session_id: int | None = Form(None),
+    images: list[UploadFile] = File(default=[]), files: list[UploadFile] = File(default=[]),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    if not images and not files:
+        raise HTTPException(400, "请添加图片或文件")
+    if len(images) + len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(413, f"一次最多发送 {MAX_FILES_PER_REQUEST} 个附件")
+    if session_id is not None and not db.query(ChatSession.id).filter_by(id=session_id, user_id=user.id).first():
+        raise HTTPException(404, "对话不存在")
+    _admit(user.id)
+
+    attachments, image_context, candidates, cards, replies = [], [], [], [], []
+    for image in images:
+        item = {"name": image.filename or "截图", "kind": "image"}
+        attachments.append(item)
+        try:
+            data, ext = await read_ocr_image(image)
+            item["thumbnail"] = await run_in_threadpool(_image_thumbnail, data)
+        except (HTTPException, OSError, ValueError, Image.DecompressionBombError) as exc:
+            reason = exc.detail if isinstance(exc, HTTPException) else "文件不是可读取的 JPG / PNG 图片"
+            replies.append(f"「{item['name']}」无法识别：{reason}")
+            continue
+        try:
+            preview = await preview_ocr_image(db, user, data, ext)
+        except HTTPException as exc:
+            replies.append(f"「{item['name']}」无法识别：{exc.detail}")
+            continue
+        image_context.append({"name": item["name"], "text": preview["ocr_text"][:2000]})
+        candidates.extend(preview["items"])
+
+    attachments.extend({"name": file.filename or "未命名", "kind": "file"} for file in files)
+    body = ChatIn(message=message.strip() or ("识图提取截止时间" if images else "上传文件"),
+                  session_id=session_id)
+    user_cards = [{"type": "attachments", "data": {"items": attachments}}]
+    session, history, user_msg = _prepare(db, user, body, user_cards)
+    uploaded = []
+    if files:
+        results = (await upload_documents(db, user, files))["results"]
+        for attachment, result in zip(attachments[len(images):], results):
+            if not result["ok"]:
+                replies.append(f"「{result['filename']}」：{result['error']}")
+                continue
+            file = result["file"]
+            uploaded.append(file)
+            attachment["file_id"] = file["id"]
+            if result.get("ddl_hint"):
+                cards.append({"type": "ddl_hint", "data": {**result["ddl_hint"], "filename": file["filename"]}})
+        if uploaded:
+            cards.insert(0, {"type": "files", "data": {"items": [
+                {**file, "chunks": file["chunk_count"]} for file in uploaded
+            ]}})
+            replies.append(f"已入库 {len(uploaded)} 份资料。")
+
+    intent = ""
+    if message.strip():
+        context = {"已入库文件": [f["filename"] for f in uploaded], "截图": image_context}
+        try:
+            result = await run_agent(db, user, body.message, history, session_id=session.id,
+                                     attachment_context=_dump(context))
+            replies.append(result["reply"])
+            cards.extend(result["cards"])
+            intent = result.get("intent", "")
+        except Exception:
+            db.rollback()
+            logger.exception("处理附带文件的对话失败")
+            replies.append("暂时无法处理这条消息，请稍后继续提问。")
+
+    if candidates:
+        # 合并多张图片中重复出现的同一任务，再由用户统一核对。
+        unique = {(item.get("title"), item.get("due_at"), item.get("course", "")): item for item in candidates}
+        cards.append({"type": "ddl_candidates", "data": {"items": list(unique.values())}})
+        replies.append(f"从截图识别到 {len(unique)} 条截止任务，核对后可加入看板。")
+    elif images and image_context:
+        replies.append("截图里没有识别到带有明确截止日期的任务。")
+
+    user_msg.cards = _dump(user_cards)
+    result = {"reply": "\n\n".join(filter(None, replies)), "cards": cards, "intent": intent}
+    assistant_msg = _finish(db, user, session, user_msg, result)
+    return {"session_id": session.id, "user_message_id": user_msg.id, "assistant_message_id": assistant_msg.id,
+            "reply": result["reply"], "cards": cards, "attachments": attachments}
 
 
 @router.post("/stream")

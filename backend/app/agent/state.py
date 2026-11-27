@@ -8,6 +8,7 @@ class AgentState(TypedDict, total=False):
     user_id: int
     username: str
     message: str                        # 用户这一轮的原话
+    attachment_context: str            # 文件名和 OCR 文本，仅用于本轮模型判断
     history: list[dict[str, str]]       # 数据库里的历史对话 [{role, content}]（规则模式、补记忆时用）
     courses: list[dict]                 # 用户课程 [{id, name}]
     intent: str

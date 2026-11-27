@@ -123,12 +123,19 @@ async def upload(files: list[UploadFile] = File(...), course_id: Optional[int] =
     同名同大小的文件默认视为重复（allow_duplicate=1 时强制收录）。
     解析不出正文的文件不收录，并在 error 里说明原因——不留下「假成功」的记录。
     """
+    return await upload_documents(db, user, files, course_id, course_name, allow_duplicate)
+
+
+async def upload_documents(db: Session, user: User, files: list[UploadFile],
+                           course_id: int | None = None, course_name: str | None = None,
+                           allow_duplicate: int = 0):
     if len(files) > MAX_FILES_PER_REQUEST:
         raise HTTPException(status_code=413, detail=f"一次最多上传 {MAX_FILES_PER_REQUEST} 个文件")
     course = _owned_course(db, user, course_id)
     forced_name = course.name if course else ((course_name or "").strip()[:40] or None)
     results = []
     for f in files:
+        stored = None
         filename = os.path.basename(f.filename or "未命名")
         try:
             stored, err = await _save_upload(f, user)
@@ -162,14 +169,14 @@ async def upload(files: list[UploadFile] = File(...), course_id: Optional[int] =
             results.append(result)
         except ValueError as exc:
             # 解析不了（空文件、扫描版、旧版 Office…）：ingest_file 没有留下任何记录
-            if "stored" in locals() and stored and os.path.exists(stored):
+            if stored and os.path.exists(stored):
                 os.unlink(stored)
             results.append({"filename": filename, "ok": False, "error": str(exc)[:200], "size_kb": 0})
         except Exception:  # noqa: BLE001
             import logging
             logging.getLogger("zhinan.files").exception("资料入库失败：%s", filename)
             db.rollback()
-            if "stored" in locals() and stored and os.path.exists(stored):
+            if stored and os.path.exists(stored):
                 os.unlink(stored)
             results.append({"filename": filename, "ok": False, "size_kb": 0,
                             "error": "入库时出了点问题，请稍后重试或换一个文件"})

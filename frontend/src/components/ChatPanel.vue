@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import MessageCards from './MessageCards.vue'
@@ -14,10 +14,18 @@ import { renderMarkdown } from '../utils/md'
 const emit = defineEmits<{ (e: 'jump', v: string): void }>()
 
 interface Step { name: string; label: string; phase: 'start' | 'done' | 'broken'; failed?: boolean }
+interface Attachment {
+  name: string
+  kind: 'image' | 'file'
+  thumbnail?: string
+}
+interface DraftAttachment extends Attachment { id: number; file: File }
+
 interface Msg {
   role: string
   content: string
   cards: any[]
+  attachments?: Attachment[]
   streaming?: boolean
   steps?: Step[]
   lead?: string[]
@@ -44,7 +52,9 @@ async function refreshDash() {
 }
 const drawerOpen = ref(false)
 const uploading = ref(false)
-const ocrBusy = ref(false)
+const drafts = ref<DraftAttachment[]>([])
+const dragDepth = ref(0)
+let nextAttachmentId = 0
 const fileInput = ref<HTMLInputElement | null>(null)
 const ocrInput = ref<HTMLInputElement | null>(null)
 const courses = ref<CourseOption[]>([])
@@ -133,90 +143,87 @@ async function copyReply(m: Msg) {
   if (ok) ElMessage.success('已复制回复内容')
 }
 
-function pickOcrImage() {
-  ocrInput.value?.click()
-}
-
-function onOcrFileChange(e: Event) {
-  const t = e.target as HTMLInputElement
-  const f = t.files?.[0]
-  t.value = ''
-  if (f) extractScreenshot(f)
-}
-
-function onPaste(e: ClipboardEvent) {
-  if (sending.value || uploading.value || ocrBusy.value) return
-  const items = Array.from(e.clipboardData?.items || [])
-  for (const it of items) {
-    if (!it.type.startsWith('image/')) continue
-    const file = it.getAsFile()
-    if (file) {
-      e.preventDefault()
-      extractScreenshot(file)
-      return
+function stageFiles(files: File[], mode: 'auto' | 'image' | 'file' = 'auto') {
+  for (const file of files) {
+    const image = mode === 'image' || (mode === 'auto' && (/\.(jpe?g|png)$/i.test(file.name) || file.type.startsWith('image/')))
+    if (image && !/\.(jpe?g|png)$/i.test(file.name)) {
+      ElMessage.warning('截图识别目前支持 JPG / PNG 图片')
+      continue
     }
-  }
-}
-
-async function extractScreenshot(file: File) {
-  const okImg = /^image\/(jpeg|png)$/i.test(file.type) || /\.(jpe?g|png)$/i.test(file.name)
-  if (!okImg) {
-    ElMessage.warning('截图识别目前支持 JPG / PNG 图片')
-    return
-  }
-  if (file.size > 10 * 1024 * 1024) {
-    ElMessage.warning('图片请小于 10MB')
-    return
-  }
-  ocrBusy.value = true
-  const label = file.name && file.name !== 'image.png' ? file.name : '剪贴板截图'
-  messages.value.push({ role: 'user', content: `识图提取截止时间：${label}`, cards: [] })
-  scrollBottom(true)
-  const form = new FormData()
-  form.append('image', file)
-  try {
-    const d = await api.ocrDdlPreview(form)
-    const rawItems: any[] = Array.isArray(d?.items) ? d.items : []
-    if (rawItems.length) {
-      const items = rawItems.map(raw => {
-        const locked = !!(raw.invalid || raw.stale || raw.duplicate)
-        return reactive({
-          title: raw.title || '',
-          due_at: toPickerValue(raw.due_at).slice(0, 16),
-          detail: raw.detail || '',
-          priority: ['high', 'medium', 'low'].includes(raw.priority) ? raw.priority : 'medium',
-          course: raw.course || '',
-          source: 'ocr',
-          invalid: raw.invalid || '',
-          stale: !!raw.stale,
-          year_rolled: !!raw.year_rolled,
-          duplicate: !!raw.duplicate,
-          _locked: locked,
-          _checked: !locked && !raw.year_rolled,
-        })
-      })
-      messages.value.push({
-        role: 'assistant',
-        content: d?.message || `已从截图中识别到 ${items.length} 条截止任务，核对后即可一键加入 DDL 看板：`,
-        cards: [{ type: 'ddl_candidates', data: { items, engine: d?.engine || '' } }],
-      })
-    } else {
-      messages.value.push({
-        role: 'assistant',
-        content: d?.message || '这张截图里没有识别到包含截止日期的任务。你也可以直接复制群通知文字发给我，或前往「DDL看板 → 粘贴 / 识图」微调。',
-        cards: [],
-      })
+    if (drafts.value.length >= 30) {
+      ElMessage.warning('一次最多发送 30 个附件')
+      break
     }
-  } catch (err: any) {
-    messages.value.push({
-      role: 'assistant',
-      content: `${err?.message || '暂时无法识别这张截图。'}你可以直接把通知文字粘贴到输入框发送，或在「系统设置 → 模型」中配置支持视觉识图的模型。`,
-      cards: [],
+    if (image && file.size > 10 * 1024 * 1024) {
+      ElMessage.warning('单张截图不能超过 10MB')
+      continue
+    }
+    drafts.value.push({
+      id: ++nextAttachmentId, file, name: file.name, kind: image ? 'image' : 'file',
+      thumbnail: image ? URL.createObjectURL(file) : undefined,
     })
-  } finally {
-    ocrBusy.value = false
-    scrollBottom(true)
   }
+}
+
+function removeDraft(id: number) {
+  const index = drafts.value.findIndex(item => item.id === id)
+  if (index === -1) return
+  const [removed] = drafts.value.splice(index, 1)
+  if (removed?.thumbnail) URL.revokeObjectURL(removed.thumbnail)
+}
+
+function clearDrafts() {
+  for (const item of drafts.value) {
+    if (item.thumbnail) URL.revokeObjectURL(item.thumbnail)
+  }
+  drafts.value = []
+}
+
+onUnmounted(clearDrafts)
+
+function onPickFiles(event: Event, mode: 'image' | 'file') {
+  const el = event.target as HTMLInputElement
+  stageFiles(Array.from(el.files || []), mode)
+  el.value = ''
+  inputEl.value?.focus()
+}
+
+function onPaste(event: ClipboardEvent) {
+  const images = Array.from(event.clipboardData?.files || []).filter(file => file.type.startsWith('image/'))
+  if (!images.length || uploading.value) return
+  stageFiles(images, 'image')
+  if (!event.clipboardData?.getData('text/plain')) event.preventDefault()
+}
+
+function onDragEnter(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) dragDepth.value += 1
+}
+function onDragLeave() {
+  dragDepth.value = Math.max(0, dragDepth.value - 1)
+}
+function onDrop(event: DragEvent) {
+  dragDepth.value = 0
+  if (uploading.value || sending.value) return
+  stageFiles(Array.from(event.dataTransfer?.files || []))
+  inputEl.value?.focus()
+}
+
+function prepareCards(cards: any[]) {
+  return cards.map(c => {
+    if (c?.type !== 'ddl_candidates') return c
+    return {
+      ...c,
+      data: { ...c.data, items: (c.data?.items || []).map((item: any) => {
+        const locked = !!(item.invalid || item.stale || item.duplicate)
+        return {
+          ...item,
+          due_at: toPickerValue(item.due_at).slice(0, 16),
+          _locked: locked,
+          _checked: !locked && !item.year_rolled,
+        }
+      }) },
+    }
+  })
 }
 const provState = ref<{
   providers: Array<{ id: string; name: string; models: string[]; vision_model?: string }>
@@ -318,12 +325,18 @@ async function loadSessions() {
 }
 
 async function openSession(s: any) {
-  if (sending.value || s.id === sessionId.value) return
+  if (sending.value || uploading.value || s.id === sessionId.value) return
   sessionId.value = s.id
   try {
     const msgs = await api.chatMessages(s.id)
+    if (sessionId.value !== s.id) return
     messages.value = (msgs || []).map((m: any, i: number) => {
-      const msg: Msg = { role: m.role, content: m.content, cards: m.cards || [] }
+      const cards = m.cards || []
+      const attachmentCard = cards.find((card: any) => card?.type === 'attachments')
+      const msg: Msg = {
+        role: m.role, content: m.content, attachments: attachmentCard?.data?.items,
+        cards: prepareCards(cards.filter((card: any) => card?.type !== 'attachments')),
+      }
       const confirm = (m.cards || []).find((c: any) => c?.type === 'confirm')
       const next = msgs[i + 1]
       if (confirm?.data?.options?.length && next?.role === 'user' && confirm.data.options.includes(next.content)) {
@@ -332,13 +345,13 @@ async function openSession(s: any) {
       return msg
     })
   } catch {
-    messages.value = [{ ...WELCOME }]
+    if (sessionId.value === s.id) messages.value = [{ ...WELCOME }]
   }
   scrollBottom()
 }
 
 function newSession() {
-  if (sending.value) return
+  if (sending.value || uploading.value) return
   sessionId.value = null
   messages.value = [{ ...WELCOME }]
 }
@@ -400,12 +413,17 @@ let pendingSessionId: number | null = null
 
 async function send(text?: string) {
   const msg = (text ?? input.value).trim()
-  if (!msg) return
+  if (uploading.value) return
   if (sending.value) {
     ElMessage.info('上一句还在处理，稍等一下，或者点右侧的停止按钮')
     return
   }
-  input.value = ''
+  if (text === undefined && drafts.value.length) {
+    await sendAttachments(msg)
+    return
+  }
+  if (!msg) return
+  if (text === undefined) input.value = ''
   if (inputEl.value) inputEl.value.style.height = 'auto'
   messages.value.push({ role: 'user', content: msg, cards: [] })
   sending.value = true
@@ -457,6 +475,7 @@ async function send(text?: string) {
 }
 
 async function deleteSession(s: any) {
+  if (s.id === sessionId.value && (sending.value || uploading.value)) return
   try {
     await ElMessageBox.confirm(`删除对话「${s.title || '未命名对话'}」？智能体对这段对话的记忆也会一起删除。`, '删除对话',
                                { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
@@ -468,92 +487,43 @@ async function deleteSession(s: any) {
   } catch { /* api 层已提示 */ }
 }
 
-async function pickAndUpload() {
-  fileInput.value?.click()
-}
-
-async function onFileChange(e: Event) {
-  const t = e.target as HTMLInputElement
-  if (!t.files || !t.files.length) return
-  const list = Array.from(t.files)
-  t.value = ''
-  uploading.value = true
-  const names = list.map(f => f.name).join('、')
-  messages.value.push({
-    role: 'user', content: `上传文件：${names}`, cards: [],
-  })
-  scrollBottom()
+async function sendAttachments(text: string) {
   const form = new FormData()
-  list.forEach(f => form.append('files', f))
+  form.append('message', text)
+  if (sessionId.value !== null) form.append('session_id', String(sessionId.value))
+  const staged = [...drafts.value]
+  for (const item of staged) form.append(item.kind === 'image' ? 'images' : 'files', item.file)
+
+  const content = text || (staged.some(item => item.kind === 'image') ? '识图提取截止时间' : '上传文件')
+  const userMessage = reactive<Msg>({ role: 'user', content, cards: [], attachments: staged })
+  messages.value.push(userMessage)
+  uploading.value = true
+  scrollBottom(true)
   try {
-    const d = await api.upload('/api/files/upload', form)
-    const okFiles: any[] = []
-    const hintCards: any[] = []
-    d.results.forEach((r: any) => {
-      if (r.ok) {
-        okFiles.push(r.file)
-        if (r.ddl_hint) {
-          hintCards.push({ type: 'ddl_hint', data: { ...r.ddl_hint, filename: r.filename } })
-        }
-      } else ElMessage.error(`「${r.filename}」：${r.error}`)
-    })
-    if (okFiles.length) {
-      ElMessage.success(`已入库 ${okFiles.length} 份资料`)
-      messages.value.push({
-        role: 'assistant',
-        content: `已入库 ${okFiles.length} 份资料，已自动解析全文、打标签并建立语义索引。`
-          + (hintCards.length ? '文件名中还识别到了截止时间，可一键加入 DDL 看板：' : '下面是本次入库的资料，可直接预览或下载：'),
-        cards: [
-          { type: 'files', data: { items: okFiles.map(f => ({
-            id: f.id, filename: f.filename, course: f.course,
-            file_type: f.file_type, chunks: f.chunk_count,
-          })) } },
-          ...hintCards,
-        ],
-      })
-      await refreshDash()
-      broadcast('files', 'ChatPanel')
-      broadcast('courses', 'ChatPanel')
-    } else {
-      messages.value.push({
-        role: 'assistant',
-        content: '这次没有文件成功入库，请换一份支持的格式（PDF / Word / PPT / TXT / Markdown / 图片）再试。',
-        cards: [],
-      })
-    }
+    const result = await api.upload('/api/chat/attachments', form)
+    userMessage.attachments = result.attachments || []
+    messages.value.push({ role: 'assistant', content: result.reply, cards: prepareCards(result.cards || []) })
+    sessionId.value = result.session_id
+    for (const item of staged) removeDraft(item.id)
+    if (input.value.trim() === text) input.value = ''
+    await nextTick()
+    autoGrow()
+    void loadSessions()
+    void refreshDash()
+    broadcast('all', 'ChatPanel')
   } catch {
-    messages.value.push({
-      role: 'assistant',
-      content: '上传失败了，请稍后再试，或改用「资料索引」面板拖拽上传。',
-      cards: [],
-    })
+    const index = messages.value.indexOf(userMessage)
+    if (index >= 0) messages.value.splice(index, 1)
   } finally {
     uploading.value = false
-    scrollBottom()
+    scrollBottom(true)
   }
 }
 
-function onCardsUploaded(files: any[]) {
-  if (!files.length) return
-  const hintCards = files
-    .filter(f => f?.ddl_hint)
-    .map(f => ({ type: 'ddl_hint', data: { ...f.ddl_hint, filename: f.filename } }))
-  messages.value.push({
-    role: 'assistant',
-    content: `已入库 ${files.length} 份资料，已自动解析全文、打标签并建立语义索引。`
-      + (hintCards.length ? '文件名中还识别到了截止时间，可一键加入看板：' : ''),
-    cards: [
-      { type: 'files', data: { items: files.map(f => ({
-        id: f.id, filename: f.filename, course: f.course,
-        file_type: f.file_type, chunks: f.chunk_count,
-      })) } },
-      ...hintCards,
-    ],
-  })
-  scrollBottom()
-  refreshDash()
-  broadcast('files', 'ChatPanel')
-  broadcast('courses', 'ChatPanel')
+function onGuideFiles(files: File[]) {
+  if (uploading.value || sending.value) return
+  stageFiles(files, 'file')
+  inputEl.value?.focus()
 }
 
 const inputEl = ref<HTMLTextAreaElement | null>(null)
@@ -610,7 +580,7 @@ onMounted(async () => {
   <div class="chat-wrap">
     <!-- ========== 会话工具条 ========== -->
     <header class="session-bar surface-solid">
-      <button class="sess-btn new" @click="newSession" :disabled="sending" title="开始新对话">
+      <button class="sess-btn new" @click="newSession" :disabled="sending || uploading" title="开始新对话">
         <el-icon :size="15"><Plus /></el-icon>
         <span>新对话</span>
       </button>
@@ -722,6 +692,13 @@ onMounted(async () => {
                 </div>
               </div>
 
+              <ul v-if="m.attachments?.length" class="attachment-list" aria-label="消息附件">
+                <li v-for="(item, index) in m.attachments" :key="index" class="attachment" :title="item.name">
+                  <img v-if="item.thumbnail" :src="item.thumbnail" :alt="item.name" />
+                  <el-icon v-else aria-hidden="true"><Picture v-if="item.kind === 'image'" /><Paperclip v-else /></el-icon>
+                  <span>{{ item.name }}</span>
+                </li>
+              </ul>
               <div v-if="m.content && m.role === 'user'" class="bubble-text">{{ m.content }}</div>
               <div v-else-if="m.content" class="bubble-text md" v-html="renderMarkdown(m.content, !!m.streaming)"></div>
               <div v-else-if="m.streaming && !m.steps?.length" class="bubble-text typing">
@@ -734,7 +711,7 @@ onMounted(async () => {
                 :answered="m.answered"
                 @jump="emit('jump', $event)"
                 @send="send($event)"
-                @uploaded="onCardsUploaded"
+                @attach="onGuideFiles"
               />
 
               <div v-if="m.stopped" class="bubble-note">已停止，已完成的部分会保留。</div>
@@ -761,10 +738,10 @@ onMounted(async () => {
             <div v-if="m.role === 'user'" class="avatar user">我</div>
           </div>
 
-          <div v-if="uploading || ocrBusy" class="msg-row assistant">
+          <div v-if="uploading" class="msg-row assistant">
             <div class="avatar agent"><EchoLogo :size="24" /></div>
             <div class="bubble assistant typing">
-              {{ ocrBusy ? '正在识别截图中的截止时间' : '正在上传并解析入库' }}<span class="dots"><i></i><i></i><i></i></span>
+              正在处理附件<span class="dots"><i></i><i></i><i></i></span>
             </div>
           </div>
 
@@ -779,13 +756,25 @@ onMounted(async () => {
       </div>
 
       <!-- ========== 底部输入区 ========== -->
-      <div class="input-wrap">
-        <div class="input-bar">
-          <button class="upload-btn" :disabled="sending || uploading || ocrBusy" @click="pickAndUpload" title="上传课件">
+      <div class="input-wrap"
+        @dragenter.prevent="onDragEnter" @dragover.prevent @dragleave.prevent="onDragLeave" @drop.prevent="onDrop"
+      >
+        <ul v-if="drafts.length" class="attachment-list draft-attachments" aria-label="待发送附件">
+          <li v-for="item in drafts" :key="item.id" class="attachment" :title="item.name">
+            <img v-if="item.thumbnail" :src="item.thumbnail" :alt="item.name" />
+            <el-icon v-else aria-hidden="true"><Paperclip /></el-icon>
+            <span>{{ item.name }}</span>
+            <button type="button" class="remove-attachment" :aria-label="'移除 ' + item.name"
+              :disabled="uploading" @click="removeDraft(item.id)"
+            ><el-icon><Close /></el-icon></button>
+          </li>
+        </ul>
+        <div class="input-bar" :class="{ 'drag-over': dragDepth > 0 }">
+          <button class="upload-btn" :disabled="sending || uploading" @click="fileInput?.click()" title="上传课件">
             <el-icon :size="16"><Paperclip /></el-icon>
             <span class="upload-label">上传课件</span>
           </button>
-          <button class="upload-btn" :disabled="sending || uploading || ocrBusy" @click="pickOcrImage" title="上传或直接 Ctrl/⌘+V 粘贴群通知截图提取 DDL">
+          <button class="upload-btn" :disabled="sending || uploading" @click="ocrInput?.click()" title="上传或直接 Ctrl/⌘+V 粘贴群通知截图提取 DDL">
             <el-icon :size="16"><Picture /></el-icon>
             <span class="upload-label">识图提DDL</span>
           </button>
@@ -795,21 +784,22 @@ onMounted(async () => {
             multiple
             hidden
             accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.markdown,.text,.jpg,.jpeg,.png"
-            @change="onFileChange"
+            @change="onPickFiles($event, 'file')"
           />
           <input
             ref="ocrInput"
             type="file"
+            multiple
             hidden
             accept=".jpg,.jpeg,.png,image/jpeg,image/png"
-            @change="onOcrFileChange"
+            @change="onPickFiles($event, 'image')"
           />
           <textarea
             ref="inputEl"
             v-model="input"
             class="chat-input"
             rows="1"
-            placeholder="一句话记 DDL、问课件内容，或直接 Ctrl/⌘+V 粘贴群通知截图"
+            placeholder="记 DDL、问课件，或拖入图片和文件"
             @keydown="onKeydown"
             @input="autoGrow"
             @paste="onPaste"
@@ -817,11 +807,11 @@ onMounted(async () => {
           <button v-if="sending" class="send-btn stop" @click="stopSending" aria-label="停止" title="停止本轮">
             <svg viewBox="0 0 24 24" width="16" height="16"><rect x="6" y="6" width="12" height="12" rx="2" fill="#fff" /></svg>
           </button>
-          <button v-else class="send-btn" :disabled="uploading || ocrBusy || !input.trim()" @click="send()" aria-label="发送" title="发送">
+          <button v-else class="send-btn" :disabled="uploading || (!input.trim() && !drafts.length)" @click="send()" aria-label="发送" title="发送">
             <el-icon :size="16"><Top /></el-icon>
           </button>
         </div>
-        <p class="hint">支持自然语言记 DDL、直接 Ctrl/⌘+V 粘贴群通知截图、跨文档问答溯源与助教回复一键存为课程笔记</p>
+        <p class="hint">可拖入多个附件，或用 Ctrl/⌘+V 粘贴截图，再和文字一起发送</p>
       </div>
     </div>
 
@@ -1179,6 +1169,27 @@ body[data-theme="dark"] .suggest-chip {
   padding: 10px 22px 14px;
   background: transparent;
 }
+.attachment-list {
+  list-style: none; display: flex; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 8px; padding: 0;
+}
+.draft-attachments {
+  max-width: 860px; margin: 0 auto 8px; max-height: 120px; overflow-y: auto; padding: 4px 6px;
+}
+.attachment {
+  position: relative; min-width: 0; display: flex; align-items: center; gap: 6px;
+  max-width: 190px; min-height: 34px; padding: 4px 8px; border-radius: 10px;
+  border: 1px solid var(--brand-5); background: var(--brand-7); color: var(--ink-2);
+  font-size: 12px;
+}
+.attachment img { width: 36px; height: 32px; object-fit: cover; border-radius: 4px; }
+.attachment span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.draft-attachments .attachment { padding-right: 24px; }
+.remove-attachment {
+  position: absolute; right: 3px; top: 3px; border: 0; background: transparent;
+  color: var(--ink-2); cursor: pointer; padding: 2px;
+}
+.remove-attachment:hover { color: var(--fx-danger-ink); }
 .input-bar {
   max-width: 860px; width: 100%; margin: 0 auto;
   display: flex; align-items: flex-end; gap: 10px;
@@ -1194,7 +1205,7 @@ body[data-theme="dark"] .input-bar {
   background: rgba(26, 18, 38, 0.95);
   border-color: rgba(201, 168, 224, 0.22);
 }
-.input-bar:focus-within {
+.input-bar:focus-within, .input-bar.drag-over {
   border-color: var(--brand);
   box-shadow: 0 0 0 3px rgba(201, 168, 224, 0.36), 0 12px 30px rgba(123, 75, 154, 0.14);
 }

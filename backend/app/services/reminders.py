@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import re
 import smtplib
 from datetime import datetime, timedelta
 from email.mime.text import MIMEText
@@ -17,14 +18,11 @@ logger = logging.getLogger("zhinan.reminder")
 
 # 档位由远到近；窗口一层套一层，所以近的档位到期时，比它远的档位必然也都到了
 STAGES = [
-    ("7d", timedelta(days=7), "warning", "一周后截止"),
-    ("3d", timedelta(days=3), "warning", "3天后截止"),
-    ("1d", timedelta(days=1), "urgent", "明天截止"),
-    ("1h", timedelta(hours=1), "urgent", "1小时后截止"),
+    ("7d", timedelta(days=7), "warning"),
+    ("3d", timedelta(days=3), "warning"),
+    ("1d", timedelta(days=1), "urgent"),
+    ("1h", timedelta(hours=1), "urgent"),
 ]
-_STAGE_LABELS = {key: label for key, _, _, label in STAGES}
-# 各档位的默认说法只在日期「刚好对得上」时成立
-_LABEL_DAYS = {"7d": 7, "3d": 3, "1d": 1}
 OVERDUE = "overdue"
 # 过期太久的任务再弹「已过期」只剩打扰（比如服务停了半个月后重启）：只提醒这段时间内过期的
 OVERDUE_WINDOW = timedelta(days=3)
@@ -50,13 +48,38 @@ def _sent_keys(ddl: DDL) -> list[str]:
     return [s[0] for s in STAGES if s[0] in keys] + ([OVERDUE] if OVERDUE in keys else [])
 
 
-def _label(key: str, due: datetime, now: datetime) -> tuple[str, str]:
-    """(标题里的说法, 正文里的说法)。日期对不上档位的默认说法时，按真实剩余时间说，不夸大也不含糊。"""
-    days = (due.date() - now.date()).days
-    if _LABEL_DAYS.get(key) == days:
-        return _STAGE_LABELS[key], _STAGE_LABELS[key].removesuffix("截止")
-    hours = max(1, int((due - now).total_seconds() // 3600))     # 向下取整：宁可说早了，不说晚了
-    return f"{hours}小时后截止", f"{hours}小时后"
+def _time_left(left: timedelta) -> str:
+    if left.days >= 1:
+        return f"{left.days}天后"
+    hours = int(left.total_seconds() // 3600)
+    return f"{hours}小时后" if hours else "不到1小时"
+
+
+def notification_copy(n: Notification) -> tuple[str, str]:
+    """兼容已经生成的通知，只替换系统写入的剩余时间。"""
+    if n.ddl_id is None or not n.title.startswith("⏰ "):
+        return n.title, n.body
+    old, separator, title = n.title.removeprefix("⏰ ").partition("截止：")
+    match = re.fullmatch(r"(\d+)小时后", old)
+    if not separator or (old not in ("一周后", "明天") and not (match and int(match[1]) >= 24)):
+        return n.title, n.body
+    if match:
+        human = f"{int(match[1]) // 24}天后"
+    elif old == "明天":
+        # 旧版「明天」可能只剩几小时，从通知记录的截止时刻和发送时间计算。
+        due = re.search(r" 将于 (\d{2})月(\d{2})日 (\d{2}):(\d{2}) 截止（明天）", n.body)
+        if not due or not n.created_at:
+            return n.title, n.body
+        month, day, hour, minute = map(int, due.groups())
+        year = n.created_at.year + (month < n.created_at.month)
+        try:
+            left = datetime(year, month, day, hour, minute) - n.created_at
+        except ValueError:
+            return n.title, n.body
+        human = _time_left(left)
+    else:
+        human = "7天后"
+    return f"⏰ {human}截止：{title}", n.body.replace(f"截止（{old}）", f"截止（{human}）", 1)
 
 
 def _due_event(ddl: DDL, now: datetime) -> dict | None:
@@ -78,10 +101,10 @@ def _due_event(ddl: DDL, now: datetime) -> dict | None:
     if not todo:
         return None
     key = todo[-1]                                               # 最紧急的未发送档位
-    label, human = _label(key, ddl.due_at, now)
+    human = _time_left(left)
     return {"reminded": [s[0] for s in STAGES if s[0] in sent or s[0] in reached] + ([OVERDUE] if OVERDUE in sent else []),
             "level": next(s[2] for s in STAGES if s[0] == key),
-            "title": f"⏰ {label}：{ddl.title}",
+            "title": f"⏰ {human}截止：{ddl.title}",
             "body": f"{ddl.title} 将于 {_fmt(ddl.due_at)} 截止（{human}），请尽快完成。"}
 
 

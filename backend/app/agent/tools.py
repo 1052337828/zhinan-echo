@@ -891,7 +891,7 @@ async def _expand_query(message: str, llm_opts: dict | None = None) -> str:
 
     用轻量快速模型执行，追求低延迟。
     """
-    opts = llm_opts or {}
+    opts = {**(llm_opts or {})}
     if not (opts.get("api_key") or llm.enabled):
         return message
     from ..config import settings
@@ -900,9 +900,12 @@ async def _expand_query(message: str, llm_opts: dict | None = None) -> str:
         "包含核心术语及其同义词/上位词/常见变体（如「频繁换页」→「抖动 颠簸 缺页 页面置换」），"
         "去掉口语虚词，共 5-15 个词，空格分隔，不要解释。\n"
         f"用户问题：{message}\n输出 JSON：{{\"query\":\"关键词1 关键词2 ...\"}}",
-        model=opts.get("model") or settings.llm_fast_model, **opts,
+        model=opts.pop("model", None) or settings.llm_fast_model, **opts,
     )
-    return (result or {}).get("query", "").strip() or message
+    rewritten = result.get("query") if isinstance(result, dict) else None
+    if not isinstance(rewritten, str):
+        return message
+    return rewritten.strip() or message
 
 
 def _source_items(hits) -> list[dict]:

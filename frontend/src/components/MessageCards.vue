@@ -14,7 +14,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'jump', v: string): void
-  (e: 'uploaded', v: any[]): void
+  (e: 'attach', v: File[]): void
   (e: 'send', v: string): void
 }>()
 
@@ -56,39 +56,17 @@ async function openSource(s: any) {
 
 // ============ 内嵌上传（upload_guide） ============
 const guideDrag = ref(false)
-const guideUploading = ref(false)
 const guideInput = ref<HTMLInputElement | null>(null)
-
-async function guideUpload(list: FileList | File[]) {
-  const arr = Array.from(list)
-  if (!arr.length) return
-  guideUploading.value = true
-  const form = new FormData()
-  arr.forEach(f => form.append('files', f))
-  try {
-    const d = await api.upload('/api/files/upload', form)
-    const ok: any[] = []
-    d.results.forEach((r: any) => {
-      if (r.ok) {
-        ok.push({ ...r.file, ddl_hint: r.ddl_hint || null })
-        ElMessage.success(`「${r.filename}」已入库`)
-      } else ElMessage.error(`「${r.filename}」：${r.error}`)
-    })
-    if (ok.length) emit('uploaded', ok)
-  } catch { /* api 层已提示 */ } finally {
-    guideUploading.value = false
-  }
-}
 
 function onGuideInput(e: Event) {
   const t = e.target as HTMLInputElement
-  if (t.files) guideUpload(t.files)
+  if (t.files?.length) emit('attach', Array.from(t.files))
   t.value = ''
 }
 
 function onGuideDrop(e: DragEvent) {
   guideDrag.value = false
-  if (e.dataTransfer?.files) guideUpload(e.dataTransfer.files)
+  if (e.dataTransfer?.files.length) emit('attach', Array.from(e.dataTransfer.files))
 }
 
 // ============ 共享预览弹窗 ============
@@ -374,13 +352,10 @@ const previewKind = computed(() => {
           @click="guideInput?.click()"
         >
           <div class="guide-icon">
-            <el-icon :size="20" :class="{ 'is-loading': guideUploading }">
-              <Loading v-if="guideUploading" />
-              <UploadFilled v-else />
-            </el-icon>
+            <el-icon :size="20"><UploadFilled /></el-icon>
           </div>
           <div class="guide-text">
-            <b>{{ guideUploading ? '解析入库中…' : '点击选择或拖拽文件到这里' }}</b>
+            <b>点击选择或拖拽文件，添加到输入框</b>
             <p>{{ card.data.tip }}</p>
           </div>
           <input ref="guideInput" type="file" multiple hidden :accept="ACCEPT" @change="onGuideInput" />

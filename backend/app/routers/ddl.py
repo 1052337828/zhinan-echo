@@ -289,16 +289,27 @@ async def ocr_ddl(image: UploadFile = File(...), user: User = Depends(get_curren
     """上传群通知截图 → 优先多模态视觉模型识图提取，未配置或失败时回退本地 PaddleOCR。
     只预览不写库，用户确认后由 /extract 的 commit 入库。
     """
-    ext = os.path.splitext(image.filename or "")[1].lower()
-    if ext not in _OCR_EXTS:
-        raise HTTPException(400, "请上传 JPG / PNG 图片")
-    data = await image.read(_OCR_MAX_BYTES + 1)       # 多读一个字节就能判断是否超限，不会把超大文件整个读进内存
-    await image.close()
-    if len(data) > _OCR_MAX_BYTES:
-        raise HTTPException(400, "图片不能超过 10MB")
-    if not data:
-        raise HTTPException(400, "图片是空的")
+    data, ext = await read_ocr_image(image)
+    result = await preview_ocr_image(db, user, data, ext)
+    return {**result, "ocr_text": result["ocr_text"][:1000]}
 
+
+async def read_ocr_image(image: UploadFile) -> tuple[bytes, str]:
+    try:
+        ext = os.path.splitext(image.filename or "")[1].lower()
+        if ext not in _OCR_EXTS:
+            raise HTTPException(400, "请上传 JPG / PNG 图片")
+        data = await image.read(_OCR_MAX_BYTES + 1)
+        if len(data) > _OCR_MAX_BYTES:
+            raise HTTPException(400, "图片不能超过 10MB")
+        if not data:
+            raise HTTPException(400, "图片是空的")
+        return data, ext
+    finally:
+        await image.close()
+
+
+async def preview_ocr_image(db: Session, user: User, data: bytes, ext: str) -> dict:
     # 路径 1：优先尝试多模态视觉模型（用户当前服务商的视觉模型优先，未配则回退系统视觉配置）
     vopts = user_vision_options(user)
     if (vision_available(vopts) if vopts else vision_available()):
@@ -322,7 +333,7 @@ async def ocr_ddl(image: UploadFile = File(...), user: User = Depends(get_curren
             if not vtext and not vitems:
                 return {"ocr_text": "", "items": [], "count": 0, "engine": "vision",
                         "message": "图片中没有识别到文字"}
-            return {"ocr_text": vtext[:1000], "items": vitems, "count": valid, "engine": "vision",
+            return {"ocr_text": vtext, "items": vitems, "count": valid, "engine": "vision",
                     "message": _preview_message(vitems, valid)}
 
     # 路径 2：回退本地 PaddleOCR
@@ -347,5 +358,5 @@ async def ocr_ddl(image: UploadFile = File(...), user: User = Depends(get_curren
     if not text.strip():
         return {"ocr_text": "", "items": [], "count": 0, "engine": "paddleocr", "message": "图片中没有识别到文字"}
     items, valid = _preview(db, user, text, "ocr")
-    return {"ocr_text": text[:1000], "items": items, "count": valid, "engine": "paddleocr",
+    return {"ocr_text": text, "items": items, "count": valid, "engine": "paddleocr",
             "message": _preview_message(items, valid)}
