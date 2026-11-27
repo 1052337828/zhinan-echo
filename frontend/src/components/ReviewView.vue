@@ -4,7 +4,7 @@
  *
  *  - 「今天」按浏览器本地日期判断（接口的 is_today 优先），有「回到今天」按钮；
  *  - 给某一天打勾后，用接口返回的（已经按进度重排过的）计划整体替换本地这份，并告诉用户后面重排了几天；
- *  - 知识树折叠在计划卡片里；每天的复习量、回顾类知识点（↻）都标出来。
+ *  - 课程默认显示今日任务；完整日程和知识树可以分别展开。
  */
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -21,6 +21,7 @@ import '../views/features.css'
 
 const SOURCE = 'ReviewView'
 const isDesktop = isDesktopApp()
+const TODAY_PREVIEW_LIMIT = 4
 
 type Topic = ReviewTopic
 type Day = { task_id: number; date: string; weekday: string; topics: Topic[]; done: boolean; is_today?: boolean; load?: number | string | null }
@@ -43,6 +44,8 @@ const loadError = ref('')
 const todayStr = ref(localYMD())
 const togglingId = ref<number | null>(null)
 const treeOpen = ref<Record<number, boolean>>({})
+const scheduleOpen = ref<Record<number, boolean>>({})
+const todayTopicsOpen = ref<Record<number, boolean>>({})
 
 const isPlan = (d: any): d is Plan => !!d && typeof d.exam_id === 'number' && Array.isArray(d.days)
 const treeOf = (exam: Plan): any[] => (Array.isArray(exam.knowledge_tree) ? exam.knowledge_tree : [])
@@ -63,6 +66,28 @@ const isToday = (t: Day) => t.is_today === true || t.date === todayStr.value
 const dayOffset = (t: Day) => (parseDate(t.date) ? dayDiff(parseDate(t.date) as Date, new Date()) : 0)
 const daySummary = (t: Day) => summarizeReviewDay(topicsOf(t))
 
+const todayDays = computed(() => new Map(exams.value.map(exam => [
+  exam.exam_id, exam.days.filter(isToday),
+])))
+const nextDays = computed(() => new Map(exams.value.map(exam => [
+  exam.exam_id, exam.days.find(day => day.date > todayStr.value && !day.done),
+])))
+const pendingTodayExam = computed(() => {
+  const todayExams = exams.value.filter(exam => todayDays.value.get(exam.exam_id)?.length)
+  return todayExams.find(exam => todayDays.value.get(exam.exam_id)?.some(day => !day.done)) ?? todayExams[0]
+})
+
+function hasHiddenTopics(exam: Plan, task: Day): boolean {
+  return !scheduleOpen.value[exam.exam_id] && isToday(task) && topicsOf(task).length > TODAY_PREVIEW_LIMIT
+}
+
+function visibleTopics(exam: Plan, task: Day): Topic[] {
+  const topics = topicsOf(task)
+  return hasHiddenTopics(exam, task) && !todayTopicsOpen.value[task.task_id]
+    ? topics.slice(0, TODAY_PREVIEW_LIMIT)
+    : topics
+}
+
 const todayCount = computed(() => {
   let plans = 0
   let learn = 0
@@ -70,9 +95,8 @@ const todayCount = computed(() => {
   let pendingFillers = 0
   let pendingDays = 0
   for (const e of exams.value) {
-    const todays = e.days.filter(isToday)
-    if (!todays.length) continue
-    plans += 1
+    const todays = todayDays.value.get(e.exam_id) || []
+    if (todays.some(day => !day.done)) plans += 1
     for (const d of todays) {
       if (d.done) continue
       pendingDays += 1
@@ -166,14 +190,15 @@ async function toggleTask(exam: Plan, task: Day) {
   }
 }
 
-/** 滚动到「今天」的任务卡片并高亮 */
 async function backToToday() {
-  if (!exams.value.some(e => e.days.some(isToday))) {
+  const exam = pendingTodayExam.value
+  if (!exam) {
     ElMessage.info('今天没有安排复习任务（计划从明天开始，或者已经考完了）')
     return
   }
+  scheduleOpen.value[exam.exam_id] = false
   await nextTick()
-  const el = document.querySelector('[data-today="true"]')
+  const el = document.querySelector(`[data-exam-id="${exam.exam_id}"] [data-today="true"]`)
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
@@ -422,7 +447,7 @@ onMounted(async () => {
     </div>
 
     <template v-else>
-      <div v-if="todayCount.plans" class="today-bar fx-card">
+      <div v-if="pendingTodayExam" class="today-bar fx-card">
         <template v-if="todayCount.learn || todayCount.review">
           今天还有
           <template v-if="todayCount.learn"><b>{{ todayCount.learn }}</b> 个知识点</template>
@@ -491,9 +516,29 @@ onMounted(async () => {
           </div>
         </details>
 
-        <!-- 每日任务 -->
-        <div class="days">
-          <div v-for="t in exam.days" :key="t.task_id" class="day"
+        <div class="schedule-bar">
+          <button v-if="exam.days.length" type="button" class="schedule-toggle"
+                  :aria-expanded="!!scheduleOpen[exam.exam_id]"
+                  :aria-controls="`schedule-${exam.exam_id}`"
+                  @click="scheduleOpen[exam.exam_id] = !scheduleOpen[exam.exam_id]">
+            <el-icon aria-hidden="true"><ArrowDown v-if="scheduleOpen[exam.exam_id]" /><ArrowRight v-else /></el-icon>
+            {{ scheduleOpen[exam.exam_id] ? '收起完整日程' : '展开完整日程' }}
+            <span class="schedule-count">{{ exam.days.length }} 天</span>
+          </button>
+          <span v-if="!scheduleOpen[exam.exam_id] && !todayDays.get(exam.exam_id)?.length"
+                class="fx-hint schedule-empty">
+            <template v-if="nextDays.get(exam.exam_id)">
+              今天无任务 · 下次 {{ fmtMD(nextDays.get(exam.exam_id)!.date) }}
+            </template>
+            <template v-else>今天无任务</template>
+          </span>
+        </div>
+
+        <div :id="`schedule-${exam.exam_id}`" class="days"
+             :class="{ 'days-today': !scheduleOpen[exam.exam_id] }"
+             v-show="scheduleOpen[exam.exam_id] || todayDays.get(exam.exam_id)?.length">
+          <div v-for="t in (scheduleOpen[exam.exam_id] ? exam.days : todayDays.get(exam.exam_id))"
+               :key="t.task_id" class="day"
                :class="{ done: t.done, today: isToday(t), past: !t.done && dayOffset(t) < 0 }"
                :data-today="isToday(t) ? 'true' : undefined">
             <div class="day-head" @click="toggleTask(exam, t)">
@@ -508,8 +553,8 @@ onMounted(async () => {
                 <span v-if="loadLabel(t.load)" class="day-load">{{ loadLabel(t.load) }}</span>
               </span>
             </div>
-            <ul class="points">
-              <li v-for="(p, i) in topicsOf(t)" :key="i" class="point-item">
+            <ul :id="`review-topics-${t.task_id}`" class="points">
+              <li v-for="(p, i) in visibleTopics(exam, t)" :key="i" class="point-item">
                 <span class="point-text">
                   <span v-if="p.review" class="rv-mark" title="回顾：之前学过的知识点再过一遍">↻ 回顾</span>
                   <b>{{ p.chapter }}</b><span v-if="p.chapter && (p.point || p.section)"> · </span>{{ p.point || p.section }}
@@ -521,6 +566,12 @@ onMounted(async () => {
               </li>
               <li v-if="!topicsOf(t).length" class="day-empty">这一天没有安排</li>
             </ul>
+            <button v-if="hasHiddenTopics(exam, t)" type="button" class="pt-act more-topics"
+                    :aria-expanded="!!todayTopicsOpen[t.task_id]"
+                    :aria-controls="`review-topics-${t.task_id}`"
+                    @click="todayTopicsOpen[t.task_id] = !todayTopicsOpen[t.task_id]">
+              {{ todayTopicsOpen[t.task_id] ? '收起今日任务' : `查看其余 ${topicsOf(t).length - TODAY_PREVIEW_LIMIT} 项` }}
+            </button>
           </div>
         </div>
       </div>
@@ -727,13 +778,27 @@ onMounted(async () => {
 .tree-pts { font-size: 13px; line-height: 1.7; color: var(--ink-2); }
 .tree-pt + .tree-pt::before { content: '·'; margin: 0 6px; color: var(--ink-3); }
 
-/* 每日任务卡片网格（二月兰风格） */
+/* 日程入口和每日任务 */
+.schedule-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+}
+.schedule-toggle {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 36px; padding: 4px 8px; margin-left: -8px;
+  border: 0; border-radius: var(--r-xs); background: transparent;
+  color: var(--brand); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.schedule-toggle:hover { background: var(--brand-6); }
+.schedule-count, .schedule-empty { color: var(--ink-3); font-size: 12px; font-weight: 400; }
+.more-topics { margin-top: 8px; min-height: 32px; }
+
 .days {
-  margin: 16px 0 0;
+  margin: 10px 0 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
   gap: 12px;
 }
+.days-today { grid-template-columns: 1fr; }
 .day {
   position: relative;
   padding: 15px 16px 15px 18px;
