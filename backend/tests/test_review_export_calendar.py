@@ -257,3 +257,45 @@ def test_calendar_subscribe_revoke_and_isolation(course, users):
     finally:
         db = SessionLocal()
         db.delete(db.get(DDL, ddl_id)); db.commit(); db.close()
+
+
+def test_customized_review_tasks_stay_on_their_day(course, users, monkeypatch):
+    owner, other = users
+    headers = owner["headers"]
+
+    async def knowledge_tree(*args, **kwargs):
+        return [{"chapter": "二叉树", "sections": [{"name": "深度优先", "points": [
+            "先序遍历；中序遍历", "后序遍历",
+        ]}]}]
+
+    monkeypatch.setattr("app.services.review.build_knowledge_tree", knowledge_tree)
+    created = client.post("/api/review/plan", json={"course_id": course, "exam_date": dstr(10)}, headers=headers)
+    assert created.status_code == 201
+    plan = created.json()
+    assert [option["point"] for option in plan["topic_options"]] == ["先序遍历", "中序遍历", "后序遍历"]
+    day = plan["days"][1]
+    path = f"/api/review/tasks/{day['task_id']}/topics"
+    edit = {"revision": day["revision"], "items": [
+        {"kind": "knowledge", "index": 1}, {"kind": "custom", "point": "  手画一次遍历  "},
+    ]}
+    assert client.put(path, json=edit, headers=other["headers"]).status_code == 404
+
+    saved = client.put(path, json=edit, headers=headers)
+    assert saved.status_code == 200, saved.text
+    customized = saved.json()["days"][1]
+    assert customized["customized"]
+    assert [topic["point"] for topic in customized["topics"]] == ["中序遍历", "手画一次遍历"]
+    assert client.put(path, json=edit, headers=headers).status_code == 409
+
+    first_day = plan["days"][0]
+    rescheduled = client.patch(f"/api/review/tasks/{first_day['task_id']}", json={"done": True}, headers=headers)
+    assert rescheduled.status_code == 200, rescheduled.text
+    assert rescheduled.json()["days"][1] == customized
+
+    cleared = client.put(path, json={"revision": customized["revision"], "items": []}, headers=headers)
+    assert cleared.status_code == 200, cleared.text
+    empty = cleared.json()["days"][1]
+    assert empty["customized"] and empty["topics"] == []
+    adjusted = client.patch(f"/api/review/{plan['exam_id']}", json={"hours_per_day": 3}, headers=headers)
+    assert adjusted.status_code == 200
+    assert adjusted.json()["days"][1] == empty

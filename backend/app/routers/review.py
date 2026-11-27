@@ -1,9 +1,13 @@
 """复习计划路由。"""
+import hashlib
+import json
 import re
 from datetime import datetime, timedelta
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -11,7 +15,7 @@ from ..models import Course, DDL, Exam, Notification, ReviewTask, User
 from ..security import get_current_user
 from ..services.reminders import reset_reminders
 from ..services.review import (DEFAULT_HOURS, MAX_HORIZON, create_plan, is_learn, plan_progress,
-                               reschedule_after_progress, sync_exam_ddl, today)
+                               reschedule_after_progress, selectable_points, sync_exam_ddl, today)
 
 router = APIRouter(prefix="/api/review", tags=["review"])
 
@@ -30,6 +34,26 @@ class PlanIn(BaseModel):
 
 class TaskDoneIn(BaseModel):
     done: bool | None = None                   # 不传就切换完成状态（兼容早期不带参数的调用）
+
+
+class ExistingTopicIn(BaseModel):
+    kind: Literal["existing"]
+    index: int = Field(ge=0)
+
+
+class KnowledgeTopicIn(BaseModel):
+    kind: Literal["knowledge"]
+    index: int = Field(ge=0)
+
+
+class CustomTopicIn(BaseModel):
+    kind: Literal["custom"]
+    point: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class TaskTopicsIn(BaseModel):
+    revision: str = Field(min_length=64, max_length=64)
+    items: list[Annotated[ExistingTopicIn | KnowledgeTopicIn | CustomTopicIn, Field(discriminator="kind")]] = Field(max_length=256)
 
 
 class PlanPatchIn(BaseModel):
@@ -56,13 +80,17 @@ def _load(topics: list) -> int:
     return sum(1 for it in topics if it.get("review") or is_learn(it))
 
 
+def _topic_revision(task: ReviewTask) -> str:
+    return hashlib.sha256(f"{task.done}:{task.topics}".encode()).hexdigest()
+
+
 def _day_out(t: ReviewTask, today_: datetime) -> dict:
     topics = [it for it in t.topics_list() if isinstance(it, dict)]
     return {
         "task_id": t.id, "date": t.day.strftime("%Y-%m-%d"),
         "weekday": _WEEKDAYS[t.day.weekday()],
         "topics": topics, "done": t.done, "is_today": t.day.date() == today_.date(),
-        "load": _load(topics),
+        "load": _load(topics), "customized": t.customized, "revision": _topic_revision(t),
     }
 
 
@@ -72,7 +100,7 @@ def _exam_out(db: Session, exam: Exam) -> dict:
     return {
         "exam_id": exam.id, "course_id": exam.course_id, "course_name": exam.course_name,
         "exam_date": exam.exam_date.strftime("%Y-%m-%d"), "progress": plan_progress(exam, tasks),
-        "knowledge_tree": exam.tree(),
+        "knowledge_tree": exam.tree(), "topic_options": selectable_points(exam.tree()),
         "days": [_day_out(t, now) for t in tasks],
     }
 
@@ -139,6 +167,41 @@ def toggle_task(task_id: int, body: TaskDoneIn, user: User = Depends(get_current
     db.commit()
     reschedule_after_progress(db, exam)     # 打勾和取消都重排：后面的安排跟着实际进度走
     return _exam_out(db, exam)
+
+
+@router.put("/tasks/{task_id}/topics")
+def edit_task_topics(task_id: int, body: TaskTopicsIn, user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    task = db.get(ReviewTask, task_id)
+    if task is None or task.user_id != user.id or task.exam is None or task.exam.user_id != user.id:
+        raise HTTPException(404, "任务不存在")
+    if body.revision != _topic_revision(task):
+        raise HTTPException(409, "当天任务已更新，请重新打开编辑")
+
+    existing = [item for item in task.topics_list() if isinstance(item, dict)]
+    options = selectable_points(task.exam.tree())
+    topics = []
+    for item in body.items:
+        if isinstance(item, CustomTopicIn):
+            topics.append({"chapter": "自定义", "point": item.point, "custom": True})
+            continue
+        source = existing if isinstance(item, ExistingTopicIn) else options
+        if item.index >= len(source):
+            raise HTTPException(400, "选中的任务已不可用，请重新打开编辑")
+        topic = source[item.index]
+        if not isinstance(item, KnowledgeTopicIn) or topic not in topics:
+            topics.append(topic)
+    if topics == existing:
+        return _exam_out(db, task.exam)
+
+    result = db.execute(update(ReviewTask).where(
+        ReviewTask.id == task_id, ReviewTask.user_id == user.id,
+        ReviewTask.topics == task.topics, ReviewTask.done == task.done,
+    ).values(topics=json.dumps(topics, ensure_ascii=False), customized=True, done=False))
+    if result.rowcount != 1:
+        raise HTTPException(409, "当天任务已更新，请重新打开编辑")
+    db.commit()
+    return _exam_out(db, task.exam)
 
 
 @router.patch("/{exam_id}")

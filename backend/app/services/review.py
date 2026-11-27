@@ -152,7 +152,7 @@ def _tree_prompt(course_name: str, files: list) -> str:
         "1. 覆盖全部章节，重点章节细分更多知识点；\n"
         "2. 知识点要具体、面向考试，写到「要会什么」的粒度"
         "（例如「二叉树的三种遍历并手推遍历序列」），不要只写章节名；\n"
-        "3. 总知识点数量控制在 15-40 个。\n"
+        "3. 每条只写一个可单独完成的任务，尽量不超过 25 字，避免用分号串联多个考点。总知识点数量控制在 15-40 个。\n"
         '输出 JSON：{"tree":[{"chapter":"第1章 绪论","sections":'
         '[{"name":"基本概念","points":["知识点1","知识点2"]}]}]}'
     )
@@ -300,6 +300,21 @@ def flatten_points(tree: list) -> list[dict]:
                     seen.add(_key(item))
                     flat.append(item)
     return flat
+
+
+def selectable_points(tree: list) -> list[dict]:
+    """Expand compound points into separately selectable tasks while retaining their source section."""
+    items = []
+    seen = set()
+    for point in flatten_points(tree):
+        parts = [part.strip() for part in re.split(r"[；;](?=\s*[^；;])", point["point"]) if part.strip()]
+        for text in parts:
+            item = {**point, "point": text}
+            key = _key(item)
+            if key not in seen:
+                seen.add(key)
+                items.append(item)
+    return items
 
 
 # ---------------- 排期 ----------------
@@ -503,10 +518,10 @@ async def create_plan(db: Session, user_id: int, course_id: int, course_name: st
         raise ValueError("already exists")
 
     tree = await build_knowledge_tree(db, user_id, course_id, course_name, llm_opts=llm_opts)
-    flat = flatten_points(tree)
+    flat = selectable_points(tree)
     if not flat:                               # 没提取出知识点：退回到通用复习清单
         tree = stub_tree(course_name)
-        flat = flatten_points(tree)
+        flat = selectable_points(tree)
 
     # 排期和建行都以同一次取到的「今天」为准，跨过午夜也不会错位
     today = _now().date()
@@ -560,7 +575,7 @@ def plan_progress(exam: Exam, tasks: list[ReviewTask]) -> dict:
 def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float | None = None) -> int:
     """某天打勾 / 取消打勾后，把「还没学」的知识点从今天起到考试重新排一遍，返回改动的任务行数。
 
-    - 已经完成的日子原样保留：里面的知识点视为已学会，只补齐它们后面还没排的回顾；
+    - 已完成和手工编辑的日期原样保留，其知识点以该日期为基准安排回顾；
     - 今天之前的行一律不动，行 id 保持稳定（前端拿 id 勾选）；
     - 其余知识点按原规则重排，今天到考试每个日历日一行：已有的行复用，缺的补、多的删。
     同样的数据重复调用结果一致（第二次改动数为 0）。
@@ -575,27 +590,29 @@ def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float |
         by_day.setdefault(t.day.date(), []).append(t)
     rows = [group[0] for group in by_day.values()]          # 每个日历日只认一行（id 最小的那行）
 
-    blocked: set[int] = set()                  # 今天及以后已经完成的日子，不再往里加任务
+    blocked: set[int] = set()                  # 已完成或手动编辑的日期由现有任务占用
     learned: list[tuple[int, dict]] = []
     learned_keys: set[tuple] = set()
     pool: list[dict] = []
     seen: set[tuple] = set()
     for t in tasks:
-        learns = [item for item in t.topics_list() if is_learn(item)]
-        if not t.done:
+        if not (t.done or t.customized):
             continue
         offset = (t.day.date() - today).days
         if offset >= 0:
             blocked.add(offset)
-        for item in learns:
-            learned.append((offset, item))
-            learned_keys.add(_key(item))
+        for item in t.topics_list():
+            if is_learn(item) and not item.get("custom"):
+                learned.append((offset, item))
+                learned_keys.add(_key(item))
     for t in tasks:                            # 没完成的行（含今天之前落下的）里的知识点都要重新排
-        if t.done:
+        if t.done or t.customized:
             continue
         for item in t.topics_list():
+            if not is_learn(item):
+                continue
             k = _key(item)
-            if is_learn(item) and k not in learned_keys and k not in seen:
+            if k not in learned_keys and k not in seen:
                 seen.add(k)
                 pool.append(item)
 
@@ -611,8 +628,8 @@ def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float |
     for offset, items in enumerate(days):
         day = start_day + timedelta(days=offset)
         row = by_day[day][0] if day in by_day else None
-        if row is not None and row.done:
-            continue                           # 已完成的日子保持原样
+        if row is not None and (row.done or row.customized):
+            continue
         payload = json.dumps(items, ensure_ascii=False)
         if row is None:
             db.add(ReviewTask(user_id=exam.user_id, exam_id=exam.id, day=_midnight(day), topics=payload,
@@ -623,7 +640,8 @@ def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float |
             row.topics = payload
         changed += 1
     for t in tasks:                            # 多余的行：考试之后的、同一天重复的、还没完成的
-        if not t.done and t.day.date() >= today and (t.day.date() > exam_day or t is not by_day[t.day.date()][0]):
+        if (not (t.done or t.customized) and t.day.date() >= today
+                and (t.day.date() > exam_day or t is not by_day[t.day.date()][0])):
             db.delete(t)
             changed += 1
     db.commit()

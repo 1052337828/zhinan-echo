@@ -8,7 +8,7 @@
  */
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, type ReviewTopicEdit } from '../api'
 import { broadcast, navigate, onNavigate, onRefresh, takeNavigation } from './echoBus'
 import CourseSelect, { type CourseOption } from './CourseSelect.vue'
 import CourseManagerDialog from './CourseManagerDialog.vue'
@@ -24,7 +24,7 @@ const isDesktop = isDesktopApp()
 const TODAY_PREVIEW_LIMIT = 4
 
 type Topic = ReviewTopic
-type Day = { task_id: number; date: string; weekday: string; topics: Topic[]; done: boolean; is_today?: boolean; load?: number | string | null }
+type Day = { task_id: number; date: string; weekday: string; topics: Topic[]; done: boolean; is_today?: boolean; load?: number | string | null; revision: string; customized?: boolean }
 type Progress = {
   total_points?: number; done_points?: number; percent?: number
   total_days?: number; done_days?: number; review_points?: number; days_left?: number
@@ -33,6 +33,7 @@ type Plan = {
   exam_id: number; course_id: number | null; course_name: string; exam_date: string
   progress: Progress
   knowledge_tree?: any[]
+  topic_options?: Topic[]
   days: Day[]
 }
 
@@ -52,6 +53,80 @@ const treeOf = (exam: Plan): any[] => (Array.isArray(exam.knowledge_tree) ? exam
 const topicsOf = (t: Day): Topic[] => (Array.isArray(t.topics) ? t.topics : [])
 const FILLER_CHAPTERS = new Set(['考前回顾', '预热', '缓冲'])
 const isFillerTopic = (p: Topic) => FILLER_CHAPTERS.has(String(p?.chapter || '').trim())
+
+function topicTitle(topic: Topic): string {
+  const full = topic.point || topic.section || ''
+  const chapter = isFillerTopic(topic) ? full.match(/《([^》]+)》/)?.[1] : undefined
+  const title = isFillerTopic(topic) ? topic.section || full : full.split(/[：；;。]/, 1)[0] || full
+  const heading = chapter ? title + ' · ' + chapter : title
+  return heading.length > 30 ? heading.slice(0, 30) + '…' : heading
+}
+
+function topicDetails(topic: Topic): string[] {
+  const full = topic.point || ''
+  return full && full !== topicTitle(topic) ? full.split(/[；;]\s*/).filter(Boolean) : []
+}
+
+const dayEditor = ref<{ exam: Plan; day: Day } | null>(null)
+const dayEditorOpen = ref(false)
+const savingDay = ref(false)
+const dayDraft = ref<Array<{ topic: Topic; edit: ReviewTopicEdit }>>([])
+const selectedPoint = ref<number>()
+const customPoint = ref('')
+
+function openDayEditor(exam: Plan, day: Day) {
+  dayEditor.value = { exam, day }
+  dayDraft.value = topicsOf(day).map((topic, index) => ({ topic, edit: { kind: 'existing', index } }))
+  selectedPoint.value = undefined
+  customPoint.value = ''
+  dayEditorOpen.value = true
+}
+
+function addKnowledgePoint() {
+  const index = selectedPoint.value
+  if (index === undefined) return
+  const topic = dayEditor.value?.exam.topic_options?.[index]
+  if (!topic) return
+  if (dayDraft.value.some(({ topic: item }) =>
+    !item.review && item.chapter === topic.chapter && item.section === topic.section && item.point === topic.point)) {
+    ElMessage.info('这项知识点已在当天清单中')
+    return
+  }
+  dayDraft.value.push({ topic, edit: { kind: 'knowledge', index } })
+  selectedPoint.value = undefined
+}
+
+function addCustomPoint() {
+  const point = customPoint.value.trim()
+  if (!point) return
+  dayDraft.value.push({ topic: { chapter: '自定义', point }, edit: { kind: 'custom', point } })
+  customPoint.value = ''
+}
+
+async function saveDayTopics() {
+  const editor = dayEditor.value
+  if (!editor || savingDay.value) return
+  const items = dayDraft.value.map(item => item.edit)
+  const point = customPoint.value.trim()
+  if (point) items.push({ kind: 'custom', point })
+  savingDay.value = true
+  try {
+    const updated = await api.editReviewTaskTopics(editor.day.task_id, editor.day.revision, items)
+    const index = exams.value.findIndex(exam => exam.exam_id === editor.exam.exam_id)
+    if (index >= 0 && isPlan(updated)) exams.value[index] = updated
+    else await load()
+    dayEditorOpen.value = false
+    ElMessage.success('当天任务已保存')
+    broadcast('review', SOURCE)
+  } catch (error) {
+    if (statusOf(error) === 409) {
+      dayEditorOpen.value = false
+      await load()
+    }
+  } finally {
+    savingDay.value = false
+  }
+}
 
 function studyTopic(exam: Plan, p: Topic, mode: 'explain' | 'quiz') {
   const label = [p.chapter, p.point || p.section].filter(Boolean).join(' · ')
@@ -548,17 +623,25 @@ onMounted(async () => {
               <span class="day-week">{{ t.weekday }}</span>
               <span v-if="isToday(t)" class="today-tag">今天</span>
               <span v-else-if="!t.done && dayOffset(t) < 0" class="miss-tag">未完成</span>
-              <span v-if="daySummary(t).label || loadLabel(t.load)" class="day-meta">
+              <button type="button" class="pt-act day-edit" :aria-label="`编辑 ${exam.course_name} ${t.date} 的任务`"
+                      @click.stop="openDayEditor(exam, t)">编辑任务</button>
+              <span v-if="daySummary(t).label || loadLabel(t.load) || t.customized" class="day-meta">
+                <span v-if="t.customized" class="day-load">自定义</span>
                 <span v-if="daySummary(t).label" class="day-count">{{ daySummary(t).label }}</span>
                 <span v-if="loadLabel(t.load)" class="day-load">{{ loadLabel(t.load) }}</span>
               </span>
             </div>
             <ul :id="`review-topics-${t.task_id}`" class="points">
               <li v-for="(p, i) in visibleTopics(exam, t)" :key="i" class="point-item">
-                <span class="point-text">
+                <div class="point-text">
                   <span v-if="p.review" class="rv-mark" title="回顾：之前学过的知识点再过一遍">↻ 回顾</span>
-                  <b>{{ p.chapter }}</b><span v-if="p.chapter && (p.point || p.section)"> · </span>{{ p.point || p.section }}
-                </span>
+                  <span v-if="p.chapter" class="point-chapter">{{ p.chapter }}</span>
+                  <details v-if="topicDetails(p).length" class="point-detail">
+                    <summary>{{ topicTitle(p) }}</summary>
+                    <ul><li v-for="part in topicDetails(p)" :key="part">{{ part }}</li></ul>
+                  </details>
+                  <span v-else>{{ topicTitle(p) }}</span>
+                </div>
                 <span v-if="!isFillerTopic(p)" class="point-ops">
                   <button type="button" class="pt-act" title="结合课件精讲该知识点" @click.stop="studyTopic(exam, p, 'explain')">精讲</button>
                   <button type="button" class="pt-act" title="生成考前自测题" @click.stop="studyTopic(exam, p, 'quiz')">自测</button>
@@ -576,6 +659,37 @@ onMounted(async () => {
         </div>
       </div>
     </template>
+
+    <el-dialog v-model="dayEditorOpen" :title="dayEditor ? `${dayEditor.day.date} · ${dayEditor.exam.course_name}` : '编辑任务'"
+               width="min(600px, 94vw)" align-center append-to-body class="fx-dialog fx-scope fx-touch"
+               :close-on-click-modal="false">
+      <div v-if="dayEditor" class="day-editor">
+        <p v-if="dayEditor.day.done" class="fx-hint">任务内容更改后，当天会标为待完成。</p>
+        <ol v-if="dayDraft.length" class="day-draft">
+          <li v-for="({ topic }, index) in dayDraft" :key="index">
+            <span><small v-if="topic.chapter">{{ topic.chapter }} · </small>{{ topic.point || topic.section }}</span>
+            <el-button text :aria-label="`移除第 ${index + 1} 项`" @click="dayDraft.splice(index, 1)">移除</el-button>
+          </li>
+        </ol>
+        <p v-else class="fx-hint">当天暂无任务</p>
+        <div v-if="dayEditor.exam.topic_options?.length" class="day-editor-add">
+          <el-select v-model="selectedPoint" filterable fit-input-width placeholder="选择课程知识点" aria-label="选择课程知识点">
+            <el-option v-for="(topic, index) in dayEditor.exam.topic_options" :key="index" :value="index"
+                       :label="[topic.chapter, topic.section, topic.point].filter(Boolean).join(' · ')" />
+          </el-select>
+          <el-button :disabled="selectedPoint === undefined" @click="addKnowledgePoint">添加</el-button>
+        </div>
+        <div class="day-editor-add">
+          <el-input v-model="customPoint" maxlength="500" placeholder="输入自定义任务" aria-label="输入自定义任务"
+                    @keyup.enter="addCustomPoint" />
+          <el-button :disabled="!customPoint.trim()" @click="addCustomPoint">添加</el-button>
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="savingDay" @click="dayEditorOpen = false">取消</el-button>
+        <el-button type="primary" :loading="savingDay" @click="saveDayTopics">保存任务</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 生成计划 -->
     <el-dialog v-model="dialogOpen" title="生成复习计划" width="min(480px, 94vw)" align-center append-to-body
@@ -845,7 +959,8 @@ body[data-theme="dark"] .day.today {
   background: var(--brand-6); padding: 2px 8px; border-radius: var(--r-full);
 }
 .miss-tag { font-size: 11.5px; font-weight: 700; color: var(--fx-danger-ink); }
-.day-meta { margin-left: auto; display: inline-flex; align-items: baseline; gap: 6px; }
+.day-edit { margin-left: auto; }
+.day-meta { width: 100%; display: inline-flex; align-items: baseline; gap: 6px; }
 .day-count {
   font-size: 11.5px; color: var(--brand); background: var(--brand-6);
   padding: 2px 9px; border-radius: var(--r-full); font-weight: 600;
@@ -862,6 +977,16 @@ body[data-theme="dark"] .day.today {
   padding: 1px 0;
 }
 .point-text { min-width: 0; flex: 1; }
+.point-chapter { display: block; color: var(--ink-3); font-size: 11px; line-height: 1.4; }
+.point-detail summary { cursor: pointer; color: var(--ink-1); }
+.point-detail ul { margin: 4px 0 6px; padding-left: 1.25em; color: var(--ink-2); }
+.day-draft { margin: 0; padding-left: 24px; max-height: min(40vh, 340px); overflow: auto; }
+.day-draft li { padding: 5px 0; }
+.day-draft li > span { overflow-wrap: anywhere; }
+.day-draft small { color: var(--ink-3); }
+.day-editor-add { display: flex; gap: 8px; margin-top: 12px; }
+.day-editor-add > :is(.el-input, .el-select) { flex: 1; min-width: 0; }
+
 .point-ops {
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 8px;
   opacity: 0.42; transition: opacity 0.15s ease;
@@ -876,9 +1001,7 @@ body[data-theme="dark"] .day.today {
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 .pt-act:hover { background: var(--brand-6); color: var(--brand-dark); }
-.points b { font-weight: 600; color: var(--ink-1); }
 .day.done .point-text { color: var(--ink-3); text-decoration: line-through; }
-.day.done .points b { color: var(--ink-3); }
 .day.done .rv-mark { text-decoration: none; }
 .day.done .point-ops { text-decoration: none; opacity: 0.35; }
 .day.done .point-item:hover .point-ops { opacity: 0.9; }

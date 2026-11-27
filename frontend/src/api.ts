@@ -224,6 +224,10 @@ async function fetchBlob(path: string, label: string): Promise<Blob> {
   return resp.blob()
 }
 
+export type ReviewTopicEdit =
+  | { kind: 'existing' | 'knowledge'; index: number }
+  | { kind: 'custom'; point: string }
+
 export const api = {
   get: (p: string) => request('GET', p),
   post: (p: string, b?: any) => request('POST', p, b),
@@ -331,6 +335,8 @@ export const api = {
   // 打勾后后端会自动把后面的任务按进度重排，返回重排后的整个计划
   toggleReviewTask: (taskId: number, done: boolean) =>
     request('PATCH', `/api/review/tasks/${taskId}`, { done }),
+  editReviewTaskTopics: (taskId: number, revision: string, items: ReviewTopicEdit[]) =>
+    request('PUT', `/api/review/tasks/${taskId}/topics`, { revision, items }),
   reviewToday: () => request('GET', '/api/review/today'),
 
   notifications: () => request('GET', '/api/notifications'),

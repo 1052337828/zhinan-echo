@@ -3,7 +3,7 @@ import json
 from datetime import datetime
 
 from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Integer,
-                        Text)
+                        Text, false)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -156,6 +156,7 @@ class ReviewTask(Base):
     exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), index=True)
     day: Mapped[str] = mapped_column(DateTime)     # 计划归属日期
     topics: Mapped[str] = mapped_column(Text, default="[]")       # 当日知识点
+    customized: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     done: Mapped[bool] = mapped_column(Boolean, default=False)
     note: Mapped[str] = mapped_column(Text, default="")
     order_index: Mapped[int] = mapped_column(Integer, default=0)
