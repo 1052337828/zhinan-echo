@@ -82,7 +82,6 @@ def test_ocr_endpoint_prefers_vlm_and_falls_back_to_paddleocr(user, monkeypatch)
             }],
         }
 
-    monkeypatch.setattr(ddl_route, "vision_available", lambda: True)
     monkeypatch.setattr(ddl_route, "extract_ddl_from_image", fake_vlm)
     r = client.post(
         "/api/ddl/ocr",
@@ -111,6 +110,61 @@ def test_ocr_endpoint_prefers_vlm_and_falls_back_to_paddleocr(user, monkeypatch)
     )
     assert r2.status_code == 200, r2.text
     assert r2.json()["engine"] == "paddleocr" and r2.json()["count"] == 1
+
+
+def test_vision_fallback_on_unreadable_or_refusal(monkeypatch):
+    """纯文本主模型拒绝识图、返回 readable=false 或 HTTP 400 时必须返回 None 以触发 PaddleOCR 回退。"""
+    responses = [
+        httpx.Response(400, json={"error": {"message": "image_url not supported"}}),
+        httpx.Response(200, json={"choices": [{"message": {"content": '{"readable": false, "text": "", "items": []}'}}]}),
+        httpx.Response(200, json={"choices": [{"message": {"content": '{"readable": true, "text": "抱歉，我无法查看图片，请提供文字内容。", "items": []}'}}]}),
+    ]
+    captured_models = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured_models.append((url, (json or {}).get("model")))
+            return responses.pop(0)
+
+    monkeypatch.setattr(vision.httpx, "AsyncClient", FakeClient)
+    opts = {"api_key": "sk-test-main", "api_base": "https://api.example.com/v1", "model": "deepseek-chat"}
+    for _ in range(3):
+        out = asyncio.run(vision.extract_ddl_from_image(PNG_BYTES, "image/png", user_opts=opts))
+        assert out is None
+    assert all(m == "deepseek-chat" for _, m in captured_models)
+
+
+def test_ocr_subprocess_sanitizes_env_and_parses_json(monkeypatch, tmp_path):
+    """独立 OCR_PYTHON 子进程不透传主服务密钥，且能从带噪声的 stdout 尾行正确解出 JSON 文本。"""
+    fake_py = tmp_path / "python"
+    fake_py.write_text("", encoding="utf-8")
+    fake_py.chmod(0o755)
+    monkeypatch.setattr(parser.settings, "ocr_python", str(fake_py))
+    monkeypatch.setenv("LLM_API_KEY", "sk-secret-do-not-leak")
+    monkeypatch.setenv("JWT_SECRET", "jwt-secret-do-not-leak")
+    assert parser._ocr_available() is True
+
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["env"] = kwargs.get("env") or {}
+        return type("Res", (), {"stdout": "noise log\n" + json.dumps("第6章图论作业 12月3日截止") + "\n"})()
+
+    monkeypatch.setattr(parser.subprocess, "run", fake_run)
+    text = parser._run_ocr_image("/tmp/sample.png")
+    assert text == "第6章图论作业 12月3日截止"
+    assert seen["cmd"][0] == str(fake_py) and seen["cmd"][1].endswith("paddle_ocr.py")
+    assert "LLM_API_KEY" not in seen["env"] and "JWT_SECRET" not in seen["env"]
 
 
 # ---------------- 2. Webhook 手机推送与防 SSRF ----------------
@@ -374,9 +428,9 @@ def test_demo_seed_generates_real_pdf_docx_pptx_and_md(user):
 
 # ---------------- 6. 多服务商模型管理（类似 ZCode：配置档 / 拉取模型 / 切换 / 视觉模型） ----------------
 
-def test_multi_provider_lifecycle_ssrf_masking_and_vision_override(user, monkeypatch):
+def test_multi_provider_lifecycle_ssrf_and_masking(user, monkeypatch):
     from app.routers import user as user_route
-    from app.services.llm import user_llm_options, user_vision_options
+    from app.services.llm import user_llm_options
 
     # 初始态：含常用服务商预设
     r0 = client.get("/api/user/providers", headers=user["headers"])
@@ -390,7 +444,7 @@ def test_multi_provider_lifecycle_ssrf_masking_and_vision_override(user, monkeyp
         })
         assert bad.status_code == 400
 
-    # 保存服务商 A（DeepSeek）与服务商 B（智谱 GLM，带视觉模型）
+    # 保存服务商 A（DeepSeek）与服务商 B（智谱 GLM）
     secret_a = "sk-deepseek-secret-alpha999"
     secret_b = "sk-zhipu-secret-beta888"
     ra = client.post("/api/user/providers", headers=user["headers"], json={
@@ -416,17 +470,15 @@ def test_multi_provider_lifecycle_ssrf_masking_and_vision_override(user, monkeyp
     assert rb.status_code == 200, rb.text
     pb_id = rb.json()["provider"]["id"]
     assert secret_b not in rb.text and rb.json()["active_provider_id"] == pb_id
-    assert rb.json()["active_vision_model"] == "glm-4v-flash"
+    assert "active_vision_model" not in rb.json()
 
-    # 验证运行时单源解析：user_llm_options 与 user_vision_options 指向激活的智谱配置档
+    # 验证运行时解析指向激活的智谱配置档
     db = SessionLocal()
     try:
         u = db.get(User, user["id"])
         opts = user_llm_options(u)
-        vopts = user_vision_options(u)
         assert opts["api_key"] == secret_b and opts["api_base"] == "https://open.bigmodel.cn/api/paas/v4"
         assert opts["model"] == "glm-4-flash"
-        assert vopts["model"] == "glm-4v-flash" and vopts["api_key"] == secret_b
     finally:
         db.close()
 

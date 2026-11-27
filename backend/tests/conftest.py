@@ -15,5 +15,5 @@ _TMP = os.environ.get("ZHINAN_TEST_DATA_DIR") or tempfile.mkdtemp(prefix="echo-t
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP}/test.db"
 os.environ["DATA_DIR"] = _TMP
 os.environ.setdefault("ZHINAN_MATERIALS_DIR", str(Path(_TMP) / "no_materials"))
-for _key in ("LLM_API_KEY", "EMBEDDING_API_KEY", "SMTP_HOST", "VISION_API_KEY", "VISION_MODEL"):
+for _key in ("LLM_API_KEY", "EMBEDDING_API_KEY", "SMTP_HOST", "OCR_PYTHON"):
     os.environ[_key] = ""

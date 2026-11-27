@@ -362,7 +362,7 @@ function reset() {
         <div class="result-head">
           <b>识别到 {{ rows.length }} 条</b>
           <span v-if="mode === 'ocr' && ocrEngine" class="result-engine">
-            {{ ocrEngine === 'vision' ? '视觉模型识图' : 'OCR 识别' }}
+            {{ ocrEngine === 'vision' ? '当前模型识图' : 'OCR 识别' }}
           </span>
           <span class="fx-hint">· 任务名和时间都可以直接改</span>
           <div class="fx-grow" />

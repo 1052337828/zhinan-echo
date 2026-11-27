@@ -6,11 +6,17 @@
 以前的做法是用「文件名 + 大小 + 路径」拼一段占位文本冒充正文：资料库里写着「已解析归档」，
 实际什么都搜不到，占位文本还会进检索索引、被当成引用来源。资料库越大，这种空壳越误导人。
 """
+import json
 import logging
 import os
 import re
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..config import settings
+from . import paddle_ocr
 
 logger = logging.getLogger("zhinan.parser")
 
@@ -390,27 +396,10 @@ def _split_long(text: str, max_len: int, overlap: int) -> list[str]:
 
 
 # ---------------- OCR ----------------
-_OCR = None
-
-
 def _ocr_available() -> bool:
-    try:
-        import paddleocr  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
-def _ocr_engine():
-    """OCR 引擎只初始化一次：以前每识别一页都重新加载一次模型，多页 PDF 慢得没法用。"""
-    global _OCR
-    if _OCR is None:
-        from paddleocr import PaddleOCR
-        try:
-            _OCR = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
-        except TypeError:       # 新版 paddleocr 去掉了 show_log 参数
-            _OCR = PaddleOCR(use_angle_cls=True, lang="ch")
-    return _OCR
+    if settings.ocr_python:
+        return os.path.isfile(settings.ocr_python) and os.access(settings.ocr_python, os.X_OK)
+    return paddle_ocr.available()
 
 
 def _run_ocr_page(page) -> str:
@@ -423,15 +412,31 @@ def _run_ocr_page(page) -> str:
             os.unlink(f.name)
 
 
+def _ocr_subprocess_env() -> dict[str, str]:
+    keep = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
+            "SYSTEMROOT", "WINDIR", "PADDLEOCR_HOME", "XDG_CACHE_HOME")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.setdefault("OMP_NUM_THREADS", "2")
+    env.setdefault("OPENBLAS_NUM_THREADS", "2")
+    return env
+
+
 def _run_ocr_image(path: str) -> str:
-    result = _ocr_engine().ocr(path, cls=True)
-    lines = []
-    for item in (result[0] or []):
-        try:
-            lines.append(item[1][0])
-        except (TypeError, IndexError):
-            continue
-    return "\n".join(lines)
+    if not settings.ocr_python:
+        return paddle_ocr.read_text(path)
+    worker = Path(__file__).with_name("paddle_ocr.py")
+    result = subprocess.run(
+        [settings.ocr_python, str(worker), path],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        env=_ocr_subprocess_env(),
+        timeout=60,
+    )
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    return json.loads(lines[-1])
 
 
 def _looks_like_heading(text: str) -> bool:

@@ -449,7 +449,7 @@ def test_ocr_without_engine_is_503_with_a_helpful_message(pair):
     r = upload(a, name="notice.jpg")
     assert r.status_code == 503
     assert r.json()["detail"] == ddl_route._OCR_UNAVAILABLE
-    assert "VISION_MODEL" in r.json()["detail"] and "粘贴通知提取" in r.json()["detail"]
+    assert "PaddleOCR" in r.json()["detail"] and "粘贴通知提取" in r.json()["detail"]
     assert ddl_rows(a["id"]) == []
 
 

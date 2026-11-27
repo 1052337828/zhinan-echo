@@ -18,9 +18,9 @@ from ..services import parser
 from ..services.advisor import related_files_for_ddl
 from ..services.dateparse import relative_days_phrase
 from ..services.ingest import get_or_create_course
-from ..services.llm import user_vision_options
+from ..services.llm import user_llm_options
 from ..services.reminders import reset_reminders
-from ..services.vision import extract_ddl_from_image, vision_available
+from ..services.vision import extract_ddl_from_image
 
 logger = logging.getLogger("zhinan.ddl")
 
@@ -31,7 +31,7 @@ _OCR_EXTS = (".jpg", ".jpeg", ".png")
 _OCR_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 _OCR_MAX_BYTES = 10 * 1024 * 1024
 _OCR_UNAVAILABLE = (
-    "服务器尚未启用视觉模型（VISION_MODEL）或本地文字识别引擎（PaddleOCR），暂时无法识别截图。"
+    "当前模型未能识图，本地文字识别引擎（PaddleOCR）也暂时不可用。"
     "可以直接把通知文字粘贴到「粘贴通知提取」，或在 DDL 看板手动添加。"
 )
 
@@ -286,7 +286,7 @@ def _ocr_engine_ready() -> bool:
 @router.post("/ocr")
 async def ocr_ddl(image: UploadFile = File(...), user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
-    """上传群通知截图 → 优先多模态视觉模型识图提取，未配置或失败时回退本地 PaddleOCR。
+    """上传群通知截图，优先使用当前对话模型识图，失败时回退本地 PaddleOCR。
     只预览不写库，用户确认后由 /extract 的 commit 入库。
     """
     data, ext = await read_ocr_image(image)
@@ -310,31 +310,21 @@ async def read_ocr_image(image: UploadFile) -> tuple[bytes, str]:
 
 
 async def preview_ocr_image(db: Session, user: User, data: bytes, ext: str) -> dict:
-    # 路径 1：优先尝试多模态视觉模型（用户当前服务商的视觉模型优先，未配则回退系统视觉配置）
-    vopts = user_vision_options(user)
-    if (vision_available(vopts) if vopts else vision_available()):
-        vres = await (
-            extract_ddl_from_image(data, _OCR_MIME.get(ext, "image/png"), user_opts=vopts)
-            if vopts
-            else extract_ddl_from_image(data, _OCR_MIME.get(ext, "image/png"))
-        )
-        if vres is not None:
-            vtext = vres.get("text", "")
-            vitems = vres.get("items") or []
-            if not vitems and vtext:
-                vitems, valid = _preview(db, user, vtext, "ocr")
-            else:
-                existing = {(d.title, d.due_at) for d in db.query(DDL).filter_by(user_id=user.id).all()}
-                for it in vitems:
-                    due = _candidate_due(it.get("due_at", ""))
-                    it["source"] = "ocr"
-                    it["duplicate"] = due is not None and (it.get("title"), due) in existing
-                valid = sum(1 for it in vitems if not it.get("invalid") and not it.get("stale"))
-            if not vtext and not vitems:
-                return {"ocr_text": "", "items": [], "count": 0, "engine": "vision",
-                        "message": "图片中没有识别到文字"}
-            return {"ocr_text": vtext, "items": vitems, "count": valid, "engine": "vision",
-                    "message": _preview_message(vitems, valid)}
+    vres = await extract_ddl_from_image(data, _OCR_MIME[ext], user_opts=user_llm_options(user))
+    if vres is not None:
+        vtext = vres.get("text", "")
+        vitems = vres.get("items") or []
+        if not vitems:
+            vitems, valid = _preview(db, user, vtext, "ocr")
+        else:
+            existing = {(d.title, d.due_at) for d in db.query(DDL).filter_by(user_id=user.id).all()}
+            for item in vitems:
+                due = _candidate_due(item.get("due_at", ""))
+                item["source"] = "ocr"
+                item["duplicate"] = due is not None and (item.get("title"), due) in existing
+            valid = sum(1 for item in vitems if not item.get("invalid") and not item.get("stale"))
+        return {"ocr_text": vtext, "items": vitems, "count": valid, "engine": "vision",
+                "message": _preview_message(vitems, valid)}
 
     # 路径 2：回退本地 PaddleOCR
     if not await run_in_threadpool(_ocr_engine_ready):  # import 引擎可能要几秒，别占着事件循环

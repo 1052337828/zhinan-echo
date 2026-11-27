@@ -1,11 +1,4 @@
-"""多模态视觉识图服务：通过 OpenAI Vision 兼容协议直接从群通知截图中提取截止任务。
-
-设计原因：
-- 传统本地 PaddleOCR 安装包超过 1GB，且只能吐出无排版碎文本；多模态视觉模型（如 Qwen-VL /
-  GLM-4V）零本地重量级依赖，还能结合聊天截图的上下文与发送时间直接提炼结构化 DDL。
-- 安全与兜底：模型返回的所有日期、标题、优先级仍在代码层二次校验（绝不把无效/已过去的
-  日期当成有效候选）；未配置或调用失败时返回 None，由调用方自动回退到本地 PaddleOCR。
-"""
+"""Read screenshots with the current chat model using its OpenAI-compatible endpoint."""
 from __future__ import annotations
 
 import base64
@@ -17,35 +10,17 @@ import httpx
 
 from ..config import settings
 from .dateparse import invalid_date, parse_datetime
-from .llm import LLMService
+from .llm import LLMService, _resolve
 
 logger = logging.getLogger("zhinan.vision")
 
 _WEEKDAYS = "一二三四五六日"
-
-
-def _vision_conf(user_opts: dict | None = None) -> tuple[str, str, str]:
-    """返回 (api_base, api_key, model)；优先用户当前服务商的视觉模型，未配则回退系统配置。"""
-    if isinstance(user_opts, dict):
-        ubase = str(user_opts.get("api_base") or "").strip().rstrip("/")
-        ukey = str(user_opts.get("api_key") or "").strip()
-        umodel = str(user_opts.get("model") or "").strip()
-        if ubase and ukey and umodel:
-            return ubase, ukey, umodel
-    model = (settings.vision_model or "").strip()
-    if not model:
-        return "", "", ""
-    key = (settings.vision_api_key or settings.llm_api_key or "").strip()
-    if not key:
-        return "", "", ""
-    base = (settings.vision_api_base or settings.llm_api_base or "").strip().rstrip("/")
-    return base, key, model
-
-
-def vision_available(user_opts: dict | None = None) -> bool:
-    """是否已配置可用的多模态视觉模型（系统或当前用户服务商）。"""
-    base, key, model = _vision_conf(user_opts)
-    return bool(base and key and model)
+_UNREADABLE_HINTS = (
+    "看不到图片", "无法查看图片", "无法查看该图片", "无法读取图片", "无法识别图片",
+    "不支持图片", "不能查看图片", "无法直接查看", "请提供图片", "请提供文字",
+    "cannot view", "cannot see the image", "unable to view", "unable to see",
+    "don't have the ability to view", "do not have the ability to view",
+)
 
 
 def _vision_prompt(now: datetime) -> str:
@@ -60,11 +35,11 @@ def _vision_prompt(now: datetime) -> str:
         f"【当前时间】{now:%Y-%m-%d %H:%M}（星期{_WEEKDAYS[now.weekday()]}）｜"
         f"下周：{next_week}｜本月底：{month_end:%Y-%m-%d}\n"
         "要求：\n"
-        "1. text 字段如实抄录截图中的关键文字（若图中没有任何文字，text 为空字符串，items 为空列表）。\n"
+        "1. text 字段如实抄录截图中的关键文字。看不到图片或无法读取时，返回 readable=false、空 text 和空 items。\n"
         "2. items 中每条任务包含：title（简洁任务名，≤40字）、due_at（YYYY-MM-DD HH:MM，只说了日期没说几点按 23:59）、"
         "course（课程名，不确定则留空）、priority（high/medium/low）、detail（原句摘录）。\n"
         "3. 不要编造截图中没有的截止时间；相对日期必须依据【当前时间】精确换算。\n"
-        '请只输出合法 JSON：{"text": "...", "items": [{"title": "...", "due_at": "YYYY-MM-DD HH:MM", '
+        '请只输出合法 JSON：{"readable": true, "text": "...", "items": [{"title": "...", "due_at": "YYYY-MM-DD HH:MM", '
         '"course": "", "priority": "medium", "detail": "..."}]}'
     )
 
@@ -127,7 +102,7 @@ async def extract_ddl_from_image(
     user_opts: dict | None = None,
 ) -> dict | None:
     """调用多模态视觉模型解析截图，返回 {"text": str, "items": list[dict]}；未启用或失败返回 None。"""
-    base, key, model = _vision_conf(user_opts)
+    key, base, model = _resolve(**{name: (user_opts or {}).get(name) for name in ("model", "api_key", "api_base")})
     if not (base and key and model):
         return None
     now = now or datetime.now()
@@ -147,17 +122,17 @@ async def extract_ddl_from_image(
         ],
     }
     try:
-        async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=min(settings.llm_timeout_seconds, 20), follow_redirects=False) as client:
             resp = await client.post(
-                f"{base}/chat/completions",
+                f"{base.rstrip('/')}/chat/completions",
                 json=payload,
                 headers={"Authorization": f"Bearer {key}"},
             )
     except Exception as exc:  # noqa: BLE001 — 网络或超时错误交由调用方回退 PaddleOCR
-        logger.warning("视觉模型识图请求失败：%s", type(exc).__name__)
+        logger.warning("当前模型识图请求失败：%s", type(exc).__name__)
         return None
     if resp.status_code != 200:
-        logger.warning("视觉模型返回 HTTP %s，回退 OCR", resp.status_code)
+        logger.warning("当前模型识图返回 HTTP %s，回退 OCR", resp.status_code)
         return None
     try:
         choice = (resp.json().get("choices") or [{}])[0]
@@ -166,10 +141,13 @@ async def extract_ddl_from_image(
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
     except (ValueError, AttributeError, IndexError, TypeError):
         return None
-    parsed = LLMService._loads(content or "")
-    if not isinstance(parsed, dict):
+    parsed = LLMService._loads(content) if isinstance(content, str) else None
+    if not isinstance(parsed, dict) or parsed.get("readable") is False:
         return None
-    text = str(parsed.get("text") or "").strip()
+    raw_text = parsed.get("text")
+    text = raw_text.strip() if isinstance(raw_text, str) else ""
     raw_items = parsed.get("items") if isinstance(parsed.get("items"), list) else []
     items = [c for raw in raw_items[:20] if (c := _normalize_candidate(raw, now)) is not None]
-    return {"text": text, "items": items}
+    if not items and text and len(text) < 120 and any(h in text.lower() for h in _UNREADABLE_HINTS):
+        return None
+    return {"text": text, "items": items} if text or items else None

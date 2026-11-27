@@ -109,7 +109,7 @@ cp .env.example .env
 | `LLM_API_KEY` | 大模型 API Key（OpenAI 兼容，默认 DeepSeek） | 空（自动降级规则模式） |
 | `LLM_API_BASE` | 大模型接口地址 | `https://api.deepseek.com/v1` |
 | `LLM_MODEL` | 模型名称 | `deepseek-chat` |
-| `VISION_MODEL` / `VISION_API_KEY` | 多模态视觉识图模型（OpenAI Vision 兼容，群截图提取 DDL） | 空（自动回退本地 PaddleOCR） |
+| `OCR_PYTHON` | 本地 PaddleOCR 环境的 Python 路径 | 空（使用应用的 Python 环境） |
 | `EMBEDDING_API_KEY` | Embedding API Key（推荐 SiliconFlow `BAAI/bge-m3`） | 空（自动降级本地哈希向量） |
 | `DATABASE_URL` | 数据库连接串（可切 PostgreSQL） | `sqlite:///./data/zhinan.db` |
 | `JWT_SECRET` | JWT 签名密钥（≥32 字符） | 留空时自动生成 `0600` 随机密钥 |
@@ -152,6 +152,8 @@ docker compose up -d --build
 bash deploy_remote.sh
 # 启用 HTTPS 请参考 deploy/nginx-https.conf.example
 ```
+
+PPTX 的图文版式预览由服务器上的 LibreOffice Impress 生成。Ubuntu / Debian 可安装 `libreoffice-impress` 和 `fonts-noto-cjk`，并确保服务能从 PATH 找到 `soffice`。Docker 镜像已包含转换组件和中文字体。转换失败时，预览仍提供文本大纲和原文件下载。
 
 ---
 
@@ -246,7 +248,7 @@ cd frontend && npm run typecheck && npm test && npm run build
 可以。系统自动运行在规则降级模式：对话走意图分类与多轮追问衔接，资料检索使用本地哈希向量 + BM25，复习计划基于解析大纲生成章节知识树。
 
 **Q：截图识别 DDL 提示「服务器尚未启用视觉模型或本地文字识别引擎」？**
-截图识图支持两种零冲突方案：推荐在 `backend/.env` 中配置 OpenAI Vision 兼容的多模态模型（`VISION_MODEL` / `VISION_API_BASE` / `VISION_API_KEY`，如 Qwen-VL / GLM-4V），轻量免装大包；或安装本地 PaddleOCR（`pip install "paddleocr>=2.7" "paddlepaddle>=2.6"`）。两者均未配置时不影响粘贴通知提取、Chrome 划词扩展与对话记 DDL。
+截图优先由当前对话模型识别。模型不支持图片输入、请求失败或未识别出内容时，自动使用本地 PaddleOCR。Linux x86_64 可用 Python 3.10–3.12 创建独立虚拟环境，在该环境中运行 `pip install -r backend/requirements-ocr.txt`，并将 `OCR_PYTHON` 指向该环境的 Python。首轮 OCR 会下载模型权重，服务账号需要能写入模型缓存。
 
 **Q：如何安装 Chrome 浏览器划词收集扩展？**
 登录系统后进入 **「系统设置 → 多端工具」** 点击 **「下载扩展压缩包 (.zip)」** 并解压（或直接使用仓库根目录的 [`extension/`](extension/README.md) 目录），再打开 Chrome / Edge 的 `chrome://extensions/` → 开启右上角「开发者模式」→ 点击「加载已解压的扩展程序」选择解压目录即可在学习通/雨课堂等网页划词右键一键提取 DDL。

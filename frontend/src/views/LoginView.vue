@@ -252,7 +252,7 @@ function scrollTo(id: string) {
             对话说一句「下周三交实验报告」或粘贴群通知截图，即可校验日期后入库；每条 DDL 自动关联对应课程的复习课件，并支持 .ics 日历订阅同步到手机。
           </p>
           <div class="intro-points">
-            <div class="ip-item"><el-icon><Check /></el-icon>视觉模型 / OCR 自动识别课程通知截图中的多条截止日期</div>
+            <div class="ip-item"><el-icon><Check /></el-icon>当前模型或本地 OCR 自动识别课程通知截图中的多条截止日期</div>
             <div class="ip-item"><el-icon><Check /></el-icon>单日任务扎堆自动触发过载预警，给出分摊建议</div>
             <div class="ip-item"><el-icon><Check /></el-icon>支持 7 天 / 3 天 / 1 天 / 1 小时提醒与 Webhook 手机推送</div>
           </div>

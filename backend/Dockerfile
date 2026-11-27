@@ -20,7 +20,7 @@ ENV TZ=Asia/Shanghai \
     PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1
 
-RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 tzdata libreoffice-impress fonts-noto-cjk fonts-crosextra-carlito fonts-crosextra-caladea \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 

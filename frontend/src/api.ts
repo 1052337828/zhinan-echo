@@ -351,7 +351,7 @@ export const api = {
   providers: () => request('GET', '/api/user/providers'),
   saveProvider: (b: {
     id?: string; name: string; api_base: string; api_key?: string;
-    models: string[]; vision_model?: string; activate?: boolean
+    models: string[]; activate?: boolean
   }) => request('POST', '/api/user/providers', b),
   deleteProvider: (id: string) => request('DELETE', `/api/user/providers/${encodeURIComponent(id)}`),
   activateProvider: (provider_id: string, model: string) =>

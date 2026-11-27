@@ -46,14 +46,12 @@ type ProviderItem = {
   api_key_set: boolean
   api_key_hint: string
   models: string[]
-  vision_model: string
 }
 type ProviderPreset = {
   key: string
   name: string
   api_base: string
   models: string[]
-  vision_model: string
   hint: string
 }
 const provState = ref<{
@@ -62,8 +60,7 @@ const provState = ref<{
   active_model: string
   effective_model: string
   active_label: string
-  active_vision_model: string
-  system_llm: { enabled: boolean; model: string; fast_model: string; models: string[]; vision_model: string }
+  system_llm: { enabled: boolean; model: string; fast_model: string; models: string[] }
   presets: ProviderPreset[]
 }>({
   providers: [],
@@ -71,8 +68,7 @@ const provState = ref<{
   active_model: '',
   effective_model: '',
   active_label: '加载中…',
-  active_vision_model: '',
-  system_llm: { enabled: false, model: '', fast_model: '', models: [], vision_model: '' },
+  system_llm: { enabled: false, model: '', fast_model: '', models: [] },
   presets: [],
 })
 const provDialog = ref(false)
@@ -89,7 +85,6 @@ const provForm = ref({
   api_key_set: false,
   api_key_hint: '',
   models: [] as string[],
-  vision_model: '',
   activate: true,
 })
 
@@ -111,7 +106,6 @@ function openNewProvider(preset?: ProviderPreset) {
     api_key_set: false,
     api_key_hint: '',
     models: preset ? [...preset.models] : [],
-    vision_model: preset?.vision_model || '',
     activate: true,
   }
   provDialog.value = true
@@ -128,7 +122,6 @@ function openEditProvider(p: ProviderItem) {
     api_key_set: p.api_key_set,
     api_key_hint: p.api_key_hint,
     models: [...p.models],
-    vision_model: p.vision_model || '',
     activate: provState.value.active_provider_id === p.id,
   }
   provDialog.value = true
@@ -223,7 +216,6 @@ async function saveProvider() {
       api_base: provForm.value.api_base.trim(),
       api_key: provForm.value.api_key.trim(),
       models: provForm.value.models,
-      vision_model: provForm.value.vision_model.trim(),
       activate: provForm.value.activate,
     })
     provState.value = d
@@ -665,12 +657,8 @@ onNavigate('settings', (nav) => {
                 <el-icon :size="16" class="llm-ico"><Cpu /></el-icon>
                 <span>{{ provState.active_label }}</span>
               </div>
-              <div v-if="provState.active_vision_model" class="active-llm-sub">
-                <el-icon :size="13"><View /></el-icon>
-                <span>截图识图模型：{{ provState.active_vision_model }}</span>
-              </div>
-              <div v-else class="active-llm-sub">
-                对话页顶栏也可一键切换已配置的任意模型，无需切回设置页。
+              <div class="active-llm-sub">
+                截图优先由当前模型识别，失败时自动切换到本地文字识别。
               </div>
             </div>
             <el-button type="primary" @click="openNewProvider()">
@@ -759,10 +747,6 @@ onNavigate('settings', (nav) => {
                   <span class="mono">{{ p.host || p.api_base }}</span>
                   <span class="prov-sep" aria-hidden="true">·</span>
                   <span class="prov-key"><el-icon :size="12"><Key /></el-icon>{{ p.api_key_hint }}</span>
-                  <template v-if="p.vision_model">
-                    <span class="prov-sep" aria-hidden="true">·</span>
-                    <span>识图 {{ p.vision_model }}</span>
-                  </template>
                 </div>
                 <div class="model-chips">
                   <button
@@ -856,14 +840,6 @@ onNavigate('settings', (nav) => {
                     </button>
                   </div>
                 </div>
-              </div>
-              <div class="form-row">
-                <label>视觉识图模型（可选，用于群通知截图提取 DDL）</label>
-                <el-input
-                  v-model="provForm.vision_model"
-                  placeholder="留空则用系统默认（例如：glm-4v-flash / qwen-vl-max / gpt-4o-mini）"
-                  clearable
-                />
               </div>
               <div class="form-row">
                 <el-checkbox v-model="provForm.activate">保存后立即启用此服务商</el-checkbox>

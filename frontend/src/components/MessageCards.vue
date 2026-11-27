@@ -5,6 +5,7 @@ import { api } from '../api'
 import { broadcast } from './echoBus'
 import { toPickerValue } from './viewUtils'
 import PdfViewer from './PdfViewer.vue'
+import SlideViewer from './SlideViewer.vue'
 import MarkdownViewer from './MarkdownViewer.vue'
 import { renderDocxFromUrl, splitPptxSlides, type PptxSlideCard } from '../utils/docxPreview'
 
@@ -103,6 +104,7 @@ async function openPreview(f: any) {
   previewLoading.value = true
   try {
     const ext = extOf(f)
+    if (ext === 'pptx') return
     const baseUrl = await api.previewUrl(f.id)
     previewUrl.value = baseUrl
     if (TEXT_EXT.includes(ext)) {
@@ -115,7 +117,7 @@ async function openPreview(f: any) {
         const detail = await api.fileDetail(f.id).catch(() => null)
         previewText.value = (detail?.content || '').slice(0, 60000)
       }
-    } else if (['pptx', 'ppt'].includes(ext)) {
+    } else if (ext === 'ppt') {
       const detail = await api.fileDetail(f.id).catch(() => null)
       const slides = splitPptxSlides(detail?.content || '', Array.isArray(detail?.outline) ? detail.outline : [])
       if (slides.length) previewSlides.value = slides
@@ -230,6 +232,7 @@ async function undoAdded(card: any) {
 const previewKind = computed(() => {
   const t = previewFile.value ? extOf(previewFile.value) : ''
   if (t === 'pdf') return 'pdf'
+  if (t === 'pptx') return 'slides'
   if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(t)) return 'image'
   if (['md', 'markdown'].includes(t) && previewText.value) return 'markdown'
   if (previewHtml.value) return 'docx'
@@ -413,7 +416,7 @@ const previewKind = computed(() => {
           <el-icon :size="14"><AlarmClock /></el-icon>
           <span>从截图中识别到 {{ (card.data.items || []).length }} 条截止任务</span>
           <span v-if="card.data.engine" class="ct-hint">
-            {{ card.data.engine === 'vision' ? '视觉模型识别' : 'OCR 识别' }}
+            {{ card.data.engine === 'vision' ? '当前模型识别' : 'OCR 识别' }}
           </span>
         </div>
         <div class="cand-list">
@@ -538,6 +541,8 @@ const previewKind = computed(() => {
       </div>
       <div v-if="previewLoading" class="preview-loading">正在打开…</div>
       <PdfViewer v-else-if="previewKind === 'pdf'" :url="previewUrl" :initial-page="previewPage" height="68vh" />
+      <SlideViewer v-else-if="previewKind === 'slides'" :key="previewFile.id" :file-id="previewFile.id"
+                   :initial-page="previewPage" />
       <img v-else-if="previewKind === 'image'" :src="previewUrl" class="preview-img" />
       <MarkdownViewer v-else-if="previewKind === 'markdown'" :content="previewText" height="68vh" />
       <div v-else-if="previewKind === 'docx'" class="preview-docx" v-html="previewHtml"></div>

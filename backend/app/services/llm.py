@@ -95,25 +95,6 @@ def user_llm_options(user) -> dict:
     return {k: v for k, v in opts.items() if v}
 
 
-def user_vision_options(user) -> dict:
-    """用户当前激活服务商配置的视觉模型（仅在同时配置了用户自己的 Key、地址与视觉模型名时生效）。"""
-    if user is None:
-        return {}
-    try:
-        conf = user.settings_dict()
-    except Exception:  # noqa: BLE001
-        return {}
-    prov = _active_provider(conf)
-    if prov is None:
-        return {}
-    key = str(prov.get("api_key") or "").strip()
-    base = str(prov.get("api_base") or "").strip()
-    vmodel = str(prov.get("vision_model") or "").strip()
-    if key and base and vmodel:
-        return {"api_key": key, "api_base": base, "model": vmodel}
-    return {}
-
-
 def llm_available(user=None) -> bool:
     """有没有可用的模型：系统配置了 Key，或者这个用户自己配了 Key。"""
     return settings.llm_enabled or bool(user_llm_options(user).get("api_key"))

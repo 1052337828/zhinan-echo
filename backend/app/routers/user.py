@@ -68,7 +68,6 @@ PROVIDER_PRESETS = [
         "name": "DeepSeek 官方",
         "api_base": "https://api.deepseek.com/v1",
         "models": ["deepseek-chat", "deepseek-reasoner"],
-        "vision_model": "",
         "hint": "原生 function calling 强、性价比高",
     },
     {
@@ -76,23 +75,20 @@ PROVIDER_PRESETS = [
         "name": "智谱 GLM",
         "api_base": "https://open.bigmodel.cn/api/paas/v4",
         "models": ["glm-4-flash", "glm-4.5-air", "glm-4.7"],
-        "vision_model": "glm-4v-flash",
-        "hint": "含免费 glm-4-flash 与视觉模型 glm-4v-flash",
+        "hint": "包含 glm-4-flash 等模型",
     },
     {
         "key": "dashscope",
         "name": "阿里百炼（通义千问）",
         "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "models": ["qwen-plus", "qwen-turbo", "qwen-max"],
-        "vision_model": "qwen-vl-max",
-        "hint": "通义千问系列与 Qwen-VL 识图",
+        "hint": "通义千问系列",
     },
     {
         "key": "siliconflow",
         "name": "硅基流动 SiliconFlow",
         "api_base": "https://api.siliconflow.cn/v1",
         "models": ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"],
-        "vision_model": "Qwen/Qwen2.5-VL-72B-Instruct",
         "hint": "聚合多款开源大模型与视觉模型",
     },
     {
@@ -100,15 +96,13 @@ PROVIDER_PRESETS = [
         "name": "月之暗面 Kimi",
         "api_base": "https://api.moonshot.cn/v1",
         "models": ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k2-0711-preview"],
-        "vision_model": "moonshot-v1-8k-vision-preview",
-        "hint": "长上下文与 Kimi 视觉接口",
+        "hint": "长上下文模型",
     },
     {
         "key": "openrouter",
         "name": "OpenRouter",
         "api_base": "https://openrouter.ai/api/v1",
         "models": ["deepseek/deepseek-chat", "openai/gpt-4o-mini", "google/gemini-2.5-flash"],
-        "vision_model": "openai/gpt-4o-mini",
         "hint": "一站式路由多家海外与开源模型",
     },
     {
@@ -116,7 +110,6 @@ PROVIDER_PRESETS = [
         "name": "OpenAI",
         "api_base": "https://api.openai.com/v1",
         "models": ["gpt-4o-mini", "gpt-4o", "o4-mini"],
-        "vision_model": "gpt-4o-mini",
         "hint": "OpenAI 官方接口",
     },
 ]
@@ -144,7 +137,6 @@ def _raw_providers(stored: dict) -> list[dict]:
             "api_base": base,
             "api_key": str(p.get("api_key") or "").strip(),
             "models": models,
-            "vision_model": str(p.get("vision_model") or "").strip()[:64],
         })
     return out
 
@@ -165,7 +157,6 @@ def _provider_view(p: dict) -> dict:
         "api_key_set": bool(key),
         "api_key_hint": _key_hint(key),
         "models": list(p.get("models") or []),
-        "vision_model": p.get("vision_model") or "",
     }
 
 
@@ -176,7 +167,6 @@ def _system_llm_info() -> dict:
         "model": settings.llm_model,
         "fast_model": settings.llm_fast_model,
         "models": models,
-        "vision_model": settings.vision_model,
     }
 
 
@@ -193,7 +183,6 @@ def _providers_state(user: User) -> dict:
     if active_prov is not None:
         eff_model = active_model or (active_prov["models"][0] if active_prov["models"] else "")
         active_label = f"{active_prov['name']} · {eff_model}" if eff_model else active_prov["name"]
-        active_vision = active_prov.get("vision_model") or sys_info["vision_model"]
     else:
         eff_model = active_model or str(stored.get("llm_model") or "").strip() or sys_info["model"]
         if stored.get("llm_api_key"):
@@ -202,14 +191,12 @@ def _providers_state(user: User) -> dict:
             active_label = f"系统默认 · {eff_model}"
         else:
             active_label = "本地规则模式"
-        active_vision = sys_info["vision_model"]
     return {
         "providers": [_provider_view(p) for p in providers],
         "active_provider_id": active_id,
         "active_model": eff_model if (active_prov is not None or active_model) else "",
         "effective_model": eff_model,
         "active_label": active_label,
-        "active_vision_model": active_vision,
         "system_llm": sys_info,
         "presets": PROVIDER_PRESETS,
     }
@@ -552,7 +539,6 @@ def upsert_provider(body: ProviderUpsertIn, user: User = Depends(get_current_use
     models = models[:_MAX_MODELS_PER_PROVIDER]
     if not models:
         raise HTTPException(400, "请至少填写或拉取 1 个模型名称")
-    vision_model = body.vision_model.strip()[:64]
 
     pid = body.id.strip()
     existing = next((p for p in providers if p["id"] == pid), None) if pid else None
@@ -569,7 +555,6 @@ def upsert_provider(body: ProviderUpsertIn, user: User = Depends(get_current_use
         "api_base": base,
         "api_key": key,
         "models": models,
-        "vision_model": vision_model,
     }
     if existing is not None:
         providers = [entry if p["id"] == entry["id"] else p for p in providers]

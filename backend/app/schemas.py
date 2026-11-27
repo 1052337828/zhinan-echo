@@ -230,7 +230,6 @@ class ProviderUpsertIn(BaseModel):
     api_base: StrictStr = Field(min_length=8, max_length=512)
     api_key: StrictStr = Field(default="", max_length=256)
     models: list[StrictStr] = Field(default_factory=list)
-    vision_model: StrictStr = Field(default="", max_length=64)
     activate: StrictBool = True
 
 

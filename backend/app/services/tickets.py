@@ -20,7 +20,7 @@ from ..security import get_current_user, get_jwt_secret
 TICKET_TTL_SECONDS = 600
 
 # 允许用票据访问的路径：只读的预览 / 下载 / 打印页，别的一律不行
-_TICKETABLE = re.compile(r"^/api/files/\d+/(?:preview|download)$|^/api/export/review-print$")
+_TICKETABLE = re.compile(r"^/api/files/\d+/(?:preview|slide-preview|download)$|^/api/export/review-print$")
 
 
 def _sign(secret: str, user_id: int, path: str, exp: int) -> str:

@@ -226,7 +226,7 @@ function prepareCards(cards: any[]) {
   })
 }
 const provState = ref<{
-  providers: Array<{ id: string; name: string; models: string[]; vision_model?: string }>
+  providers: Array<{ id: string; name: string; models: string[] }>
   active_provider_id: string
   effective_model: string
   active_label: string

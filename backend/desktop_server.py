@@ -36,8 +36,8 @@ def configure(data: Path) -> None:
         DESKTOP_MODE="true", ENVIRONMENT="production", DATA_DIR=str(data),
         DATABASE_URL=f"sqlite:///{(data / 'zhinan.db').as_posix()}",
         LOG_DIR=str(data / "logs"), TRUSTED_HOSTS="127.0.0.1", CORS_ORIGINS="",
-        JWT_SECRET="", LLM_API_KEY="", EMBEDDING_API_KEY="", VISION_API_KEY="",
-        VISION_MODEL="", SMTP_PASSWORD="", SMTP_HOST="", IMPORT_DIRS="",
+        JWT_SECRET="", LLM_API_KEY="", EMBEDDING_API_KEY="", OCR_PYTHON="",
+        SMTP_PASSWORD="", SMTP_HOST="", IMPORT_DIRS="",
         SEED_DEMO="true", ALLOW_REGISTER="true",
         ZHINAN_MATERIALS_DIR=str(data / "seed_files"),
     )

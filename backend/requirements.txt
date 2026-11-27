@@ -5,7 +5,7 @@
 # 两组版本都分别在对应的解释器上跑过全部单元测试、接口测试和智能体机制测试。
 #
 # 可选：中文 OCR（截图识别 DDL 用）。不安装不影响其他功能，接口会给出明确的「未安装」提示。
-#   pip install "paddleocr>=2.7" "paddlepaddle>=2.6"
+#   见 requirements-ocr.txt。该文件供独立 Python 3.10–3.12 环境使用。
 
 # ---- Web 框架 ----
 fastapi==0.162.5; python_version < "3.11"

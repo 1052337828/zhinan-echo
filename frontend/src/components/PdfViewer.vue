@@ -23,10 +23,12 @@ const VuePdfEmbed = defineAsyncComponent(async () => {
 const props = withDefaults(defineProps<{
   url: string
   initialPage?: number
+  initialMode?: 'scroll' | 'single'
   height?: string
   showTextFallback?: boolean
 }>(), {
   initialPage: 0,
+  initialMode: 'scroll',
   height: '70vh',
   showTextFallback: false,
 })
@@ -42,7 +44,7 @@ const zoom = ref(1)
 const pageCount = ref(0)
 const currentPage = ref(1)
 const pageInput = ref('1')
-const viewMode = ref<'scroll' | 'single'>('scroll')
+const viewMode = ref(props.initialMode)
 const loading = ref(true)
 const progressPct = ref(0)
 const errorMsg = ref('')

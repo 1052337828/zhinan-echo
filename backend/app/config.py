@@ -15,11 +15,8 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.3
     llm_max_tokens: int = 2048
 
-    # 多模态视觉模型（可选，OpenAI Vision 兼容协议，用于群通知截图识别 DDL；
-    # 未配置时自动回退到本地 PaddleOCR）
-    vision_api_base: str = ""
-    vision_api_key: str = ""
-    vision_model: str = ""
+    # 可选的独立 PaddleOCR 环境，留空时使用当前 Python 环境。
+    ocr_python: str = ""
 
     # Embedding（OpenAI 兼容协议，推荐 SiliconFlow BGE-M3）
     embedding_api_base: str = "https://api.siliconflow.cn/v1"
@@ -79,10 +76,6 @@ class Settings(BaseSettings):
     @property
     def llm_enabled(self) -> bool:
         return bool(self.llm_api_key.strip())
-
-    @property
-    def vision_enabled(self) -> bool:
-        return bool(self.vision_model.strip() and (self.vision_api_key.strip() or self.llm_api_key.strip()))
 
     @property
     def embedding_enabled(self) -> bool:

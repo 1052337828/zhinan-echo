@@ -11,6 +11,7 @@ import json
 import os
 import re
 import uuid
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -24,6 +25,7 @@ from ..models import Chunk, Course, DocumentFile, User
 from ..security import get_current_user
 from ..services.ingest import filename_ddl_hint, get_or_create_course, ingest_file, reindex_file
 from ..services.parser import SUPPORTED_EXT
+from ..services.slides import SlidePreviewError, preview_path, render_slide_preview
 from ..services.tickets import get_user_flexible
 from ..services.vector_store import vector_store
 
@@ -327,6 +329,19 @@ def preview_file(file_id: int, user: User = Depends(get_user_flexible), db: Sess
     return FileResponse(f.stored_path, media_type=mime, content_disposition_type="inline", headers=headers)
 
 
+@router.get("/{file_id}/slide-preview")
+def slide_preview(file_id: int, user: User = Depends(get_user_flexible), db: Session = Depends(get_db)):
+    """Render the original slide layout while preserving download and text preview."""
+    f = _get_owned_file(file_id, user, db)
+    if _ext_of(f.filename) != "pptx":
+        raise HTTPException(415, "这项预览仅支持 PPTX 课件")
+    try:
+        pdf = render_slide_preview(f.stored_path)
+    except SlidePreviewError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return FileResponse(pdf, media_type="application/pdf", content_disposition_type="inline", headers=_SAFE_HEADERS)
+
+
 @router.get("/{file_id}/download")
 def download_file(file_id: int, user: User = Depends(get_user_flexible), db: Session = Depends(get_db)):
     """下载原始文件（FileResponse 会对非 ASCII 文件名使用 RFC 5987 的 filename* 编码）。"""
@@ -402,6 +417,8 @@ def delete_file(file_id: int, user: User = Depends(get_current_user), db: Sessio
     vector_store.remove_file(user.id, f.id)
     if f.stored_path and os.path.exists(f.stored_path):
         os.unlink(f.stored_path)
+    if f.stored_path and _ext_of(f.filename) == "pptx":
+        preview_path(Path(f.stored_path)).unlink(missing_ok=True)
     db.delete(f)
     db.commit()
     return {"ok": True}

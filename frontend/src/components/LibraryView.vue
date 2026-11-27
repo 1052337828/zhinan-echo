@@ -14,10 +14,11 @@ import { api } from '../api'
 import { broadcast, onNavigate, onRefresh, takeNavigation } from './echoBus'
 import { copyText, fmtDT, fmtSize, statusOf } from './viewUtils'
 import PdfViewer from './PdfViewer.vue'
+import SlideViewer from './SlideViewer.vue'
 import MarkdownViewer from './MarkdownViewer.vue'
 import CourseSelect, { type CourseOption } from './CourseSelect.vue'
 import CourseManagerDialog from './CourseManagerDialog.vue'
-import { renderDocxFromUrl, splitPptxSlides } from '../utils/docxPreview'
+import { renderDocxFromUrl } from '../utils/docxPreview'
 import '../views/features.css'
 
 const SOURCE = 'LibraryView'
@@ -331,12 +332,6 @@ const contentShown = computed(() => {
   const c = detail.value?.content || ''
   return showAllContent.value ? c : c.slice(0, 3000)
 })
-const pptxSlides = computed(() =>
-  detail.value && isPptx(detail.value)
-    ? splitPptxSlides(detail.value.content || '', outlineOf(detail.value))
-    : []
-)
-
 async function copyRawText() {
   const ok = await copyText(rawText.value || '')
   if (ok) ElMessage.success('已复制原文')
@@ -360,8 +355,10 @@ async function openDetail(f: FFile) {
   } finally { detailLoading.value = false }
   const d = detail.value
   detailTab.value = canInlinePreview(d) ? 'preview' : 'content'
-  await ensureTicket(true)
-  loadPreviewFor(d)
+  if (!isPptx(d)) {
+    await ensureTicket(true)
+    loadPreviewFor(d)
+  }
 }
 
 /** 换取预览 / 下载用的票据链接；离签发超过 8 分钟就重新换一张，免得看着看着过期 */
@@ -388,7 +385,7 @@ function loadPreviewFor(d: any) {
 }
 
 watch(detailTab, (t) => {
-  if (t !== 'preview' || !detail.value) return
+  if (t !== 'preview' || !detail.value || isPptx(detail.value)) return
   ensureTicket().then(() => loadPreviewFor(detail.value))
 })
 
@@ -964,6 +961,7 @@ onMounted(async () => {
                   <el-button link @click="detailTab = 'content'">查看解析文本</el-button>
                 </div>
               </div>
+              <SlideViewer v-else-if="isPptx(detail)" :key="detail.id" :file-id="detail.id" :detail="detail" />
               <template v-else-if="previewSrc">
                 <PdfViewer
                   v-if="isPdf(detail)"
@@ -999,19 +997,6 @@ onMounted(async () => {
                     <el-button link @click="detailTab = 'content'">查看解析文本</el-button>
                   </div>
                   <div v-else class="docx-html" v-html="docxHtml"></div>
-                </div>
-                <div v-else-if="isPptx(detail)" class="pptx-preview">
-                  <div class="pptx-hint">按幻灯片整理的文本大纲（共 {{ pptxSlides.length }} 页），完整图文版式请下载原文件查看</div>
-                  <div v-if="pptxSlides.length" class="pptx-slides">
-                    <div v-for="sl in pptxSlides" :key="sl.page" class="pptx-slide">
-                      <div class="pptx-slide-head">
-                        <span class="pptx-page">第 {{ sl.page }} 页</span>
-                        <span class="pptx-title">{{ sl.title }}</span>
-                      </div>
-                      <div v-if="sl.body" class="pptx-body">{{ sl.body }}</div>
-                    </div>
-                  </div>
-                  <div v-else class="content-preview">{{ (detail.content || '').slice(0, 5000) }}</div>
                 </div>
                 <div v-else class="pv-fallback">
                   <el-icon class="pv-icon" :size="24"><Document /></el-icon>
@@ -1374,21 +1359,6 @@ body[data-theme="dark"] .file-row {
   white-space: pre-wrap; word-break: break-word;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-.pptx-slides { display: flex; flex-direction: column; gap: 10px; max-height: 68vh; overflow-y: auto; }
-.pptx-slide {
-  padding: 14px 16px; border-radius: var(--r-sm);
-  background: var(--white); border: 1px solid var(--line-1);
-}
-.pptx-slide-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
-.pptx-page {
-  font-size: 11px; font-weight: 600; color: var(--brand); background: var(--brand-6);
-  padding: 1px 7px; border-radius: 5px; flex-shrink: 0; font-variant-numeric: tabular-nums;
-}
-.pptx-title { font-size: 14px; font-weight: 600; color: var(--ink-1); }
-.pptx-body {
-  font-size: 13.5px; line-height: 1.75; color: var(--ink-2);
-  white-space: pre-wrap; word-break: break-word;
-}
 .pv-more { padding-top: 6px; }
 .pv-loading { padding: 56px 20px; text-align: center; color: var(--ink-3); font-size: 13px; }
 .pv-fallback {
@@ -1420,10 +1390,6 @@ body[data-theme="dark"] .file-row {
 .docx-html :deep(ul), .docx-html :deep(ol) { padding-left: 24px; margin: 8px 0; }
 .docx-html :deep(blockquote) { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--fx-primary); color: var(--ink-2); }
 .docx-html :deep(pre), .docx-html :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
-.pptx-hint {
-  margin: 0 0 10px;
-  font-size: 12px; color: var(--ink-3); line-height: 1.65;
-}
 .content-preview {
   white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.85;
   background: var(--fx-surface-2); padding: 16px 18px;
@@ -1587,7 +1553,6 @@ body[data-theme="dark"] .file-row {
   .lib-preview-drawer .preview-img { max-height: calc(100dvh - 240px); }
   .lib-preview-drawer .docx-html,
   .lib-preview-drawer .preview-text,
-  .lib-preview-drawer .content-preview,
-  .lib-preview-drawer .pptx-slides { max-height: calc(100dvh - 240px); }
+  .lib-preview-drawer .content-preview { max-height: calc(100dvh - 240px); }
 }
 </style>
