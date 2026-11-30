@@ -45,28 +45,26 @@ class ParsedDoc:
 
 def parse_pdf(path: str) -> ParsedDoc:
     import pymupdf  # PyMuPDF 新包名
+    outline_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
     doc = ParsedDoc()
     has_images = False
-    ocr_failed = False
     try:
         with pymupdf.open(path) as pdf:
             if pdf.needs_pass:
                 return ParsedDoc(note="这份 PDF 设了打开密码")
             total_pages = len(pdf)
+            empty_image_pages: list[int] = []
+            # 第一遍：先对全部页提取文字层与标题（极快），避免一页纯插图/封面误触发整本 PDF OCR
             for i, page in enumerate(pdf, start=1):
                 txt = page.get_text("text").strip()
                 if not txt:
-                    has_images = has_images or bool(page.get_images())
-                    if _ocr_available() and not ocr_failed:
-                        try:
-                            txt = _run_ocr_page(page)
-                            doc.ocr_used = True
-                        except Exception as exc:  # noqa: BLE001
-                            ocr_failed = True
-                            logger.warning("PDF 第 %s 页 OCR 失败：%s: %s", i, type(exc).__name__, exc)
+                    page_has_img = bool(page.get_images())
+                    has_images = has_images or page_has_img
+                    if page_has_img:
+                        empty_image_pages.append(i)
                 doc.pages[i] = txt
                 # 用字号识别标题行
-                for block in page.get_text("dict")["blocks"]:
+                for block in page.get_text("dict", flags=outline_flags)["blocks"]:
                     for line in block.get("lines", []):
                         sizes = [s["size"] for s in line.get("spans", []) if s["text"].strip()]
                         if not sizes:
@@ -74,16 +72,20 @@ def parse_pdf(path: str) -> ParsedDoc:
                         line_text = "".join(s["text"] for s in line["spans"]).strip()
                         if _looks_like_heading(line_text) and max(sizes) >= 14 and len(line_text) <= 40:
                             doc.outline.append({"title": line_text, "page": i, "section": line_text})
-                if doc.ocr_used:
-                    break  # OCR 很慢：后面的页统一在下面按图片整页处理
-            if doc.ocr_used:
-                for i in range(1, total_pages + 1):
-                    if i in doc.pages:
-                        continue
+
+            # 仅当整份 PDF 缺乏有效文字层（疑似扫描件）时，才对无文字页执行 OCR
+            raw_non_ws = sum(len(re.sub(r"\s+", "", t)) for t in doc.pages.values())
+            needs_ocr = (
+                (raw_non_ws == 0 or (total_pages > 1 and raw_non_ws / total_pages < 10))
+                and _ocr_available()
+            )
+            if needs_ocr:
+                target_pages = empty_image_pages or [i for i in range(1, total_pages + 1) if not doc.pages.get(i)]
+                for i in target_pages[:20]:
                     try:
                         doc.pages[i] = _run_ocr_page(pdf[i - 1])
+                        doc.ocr_used = True
                     except Exception as exc:  # noqa: BLE001
-                        ocr_failed = True
                         logger.warning("PDF 第 %s 页 OCR 失败：%s: %s", i, type(exc).__name__, exc)
                         break
     except Exception as exc:  # noqa: BLE001
@@ -112,13 +114,43 @@ def _pdf_note(doc: ParsedDoc, non_ws: int, has_images: bool) -> str:
     return reason
 
 
+def _parse_docx_xml_fallback(path: str) -> ParsedDoc | None:
+    """当 WPS 生成的 .docx 含有悬空关系（如缺失 userCustomization/customUI.xml）导致 python-docx 报错时，
+    直接从压缩包的 word/document.xml 提取段落正文。"""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    try:
+        with zipfile.ZipFile(path) as zf:
+            if "word/document.xml" not in zf.namelist():
+                return None
+            root = ET.fromstring(zf.read("word/document.xml"))
+    except Exception:  # noqa: BLE001
+        return None
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    lines: list[str] = []
+    for para in root.iter(f"{ns}p"):
+        text = "".join(t.text or "" for t in para.iter(f"{ns}t")).strip()
+        if text:
+            lines.append(text)
+    if not lines:
+        return None
+    doc = ParsedDoc(text="\n".join(lines), pages={1: "\n".join(lines)})
+    return doc
+
+
 def parse_docx(path: str) -> ParsedDoc:
     doc = ParsedDoc()
     try:
         from docx import Document
         d = Document(path)
+    except KeyError as exc:
+        # 常见于 WPS 导出的 docx（_rels 引用了不存在的 customUI.xml）：降级直读 word/document.xml
+        logger.warning("DOCX 关系表异常，改用 XML 兜底读取：%s → %s", os.path.basename(path), exc)
+        fallback = _parse_docx_xml_fallback(path)
+        if fallback is not None:
+            return fallback
+        return ParsedDoc(note="Word 文档打不开，可能已经损坏、不是标准的 .docx，或者设了密码")
     except Exception as exc:  # noqa: BLE001
-        # 结构损坏的 docx：如 _rels 引用了不存在的部件（WPS 自定义 UI 残留）
         logger.warning("DOCX 打不开：%s → %s: %s", os.path.basename(path), type(exc).__name__, exc)
         return ParsedDoc(note="Word 文档打不开，可能已经损坏、不是标准的 .docx，或者设了密码")
     lines: list[str] = []
@@ -239,7 +271,7 @@ def parse_image(path: str) -> ParsedDoc:
     return doc
 
 
-# -------------------- 旧版 .doc / .ppt：只有 Windows + Office 才转得了 --------------------
+# -------------------- 旧版 Office 格式 --------------------
 def _office_to_temp(path: str, target_ext: str) -> str:
     """用本机 Microsoft Office（通过 pywin32/win32com）把旧版 .doc/.ppt 另存为 docx/pptx。
     成功返回临时文件路径；失败抛出 ValueError（只写进日志，不回给用户）。"""
@@ -303,7 +335,16 @@ def parse_doc(path: str) -> ParsedDoc:
 
 
 def parse_ppt(path: str) -> ParsedDoc:
-    """旧版 .ppt：同上。"""
+    """旧版 PPT 先用 LibreOffice 转换，Windows 上也可使用本机 PowerPoint。"""
+    from .slides import SlidePreviewError, legacy_ppt_as_pptx
+
+    try:
+        with legacy_ppt_as_pptx(path) as modern:
+            return parse_pptx(modern)
+    except SlidePreviewError as exc:
+        logger.info("LibreOffice 转换旧版 PPT 未完成：%s", exc)
+        if os.name != "nt":
+            return ParsedDoc(note=f"旧版 PPT 转换未完成：{exc}。也可另存为 PPTX 后上传")
     tmp_path: str | None = None
     try:
         tmp_path = _office_to_temp(path, ".pptx")

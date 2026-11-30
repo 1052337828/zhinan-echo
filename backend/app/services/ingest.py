@@ -33,8 +33,8 @@ MIN_BODY_CHARS = 10        # 少于这么多非空白字符就不算「取到了
 MAX_COURSE_NAME = 40
 MAX_KEYWORDS = 8
 NO_BODY_MSG = (
-    "没有解析出正文（可能是扫描版 PDF、没有文字层的图片，或旧版 .doc/.ppt 格式）。"
-    "可以换一份能选中文字的 PDF/DOCX/PPTX/TXT/MD 再传；.doc/.ppt 请先另存为 .docx/.pptx。"
+    "没有解析出正文。"
+    "可以尝试重新导出带文字层的文件后上传。"
 )
 
 # 资料类型的线索。顺序有讲究：更具体的放前面。文件名里的线索最可靠，其次才是正文开头。
@@ -216,7 +216,8 @@ def extract_keywords(content: str, top_n: int = 8) -> list[str]:
 
 
 async def auto_tags(filename: str, content: str, outline: list[dict], stored_path: str = "",
-                    *, db: Session | None = None, user_id: int | None = None) -> dict:
+                    *, db: Session | None = None, user_id: int | None = None,
+                    use_llm: bool = True) -> dict:
     """给一份资料打标签：课程 / 类型 / 关键词 / 章节 / 学期。
 
     课程名的可靠程度：用户自己整理的目录名 > LLM（候选就是 TA 课程库里的名字）> 规则。
@@ -232,7 +233,7 @@ async def auto_tags(filename: str, content: str, outline: list[dict], stored_pat
     rule_course = guess_course_from_name(filename, content, course_names)
     llm_course = None
     llm_type = llm_keywords = llm_sections = None
-    user = db.get(User, user_id) if db is not None and user_id is not None else None
+    user = db.get(User, user_id) if (use_llm and db is not None and user_id is not None) else None
     if user is not None and llm_available(user) and content.strip():
         result = await _llm_tags(filename, content, outline, course_names, folder, user)
         if result:
@@ -339,7 +340,8 @@ def get_or_create_course(db: Session, user_id: int, name: str) -> Course | None:
 async def ingest_file(db: Session, user_id: int, stored_path: str, filename: str, *,
                       forced_course_name: str | None = None,
                       forced_doc_type: str | None = None,
-                      original_source_path: str | None = None) -> DocumentFile:
+                      original_source_path: str | None = None,
+                      use_llm: bool = True) -> DocumentFile:
     """完整入库管线。抛出 ValueError 表示这份资料没有入库，原因是可以直接给用户看的一句话；
     落盘的文件由调用方清理。
 
@@ -360,7 +362,7 @@ async def ingest_file(db: Session, user_id: int, stored_path: str, filename: str
         raise ValueError(NO_BODY_MSG + (f"（{parsed.note}）" if parsed.note else ""))
 
     tags = await auto_tags(filename, content, parsed.outline,
-                           original_source_path or "", db=db, user_id=user_id)
+                           original_source_path or "", db=db, user_id=user_id, use_llm=use_llm)
     if forced_course_name:
         tags["course"] = str(forced_course_name).strip()[:MAX_COURSE_NAME]
     if forced_doc_type and tags.get("type") in (None, "", "资料"):

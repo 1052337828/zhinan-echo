@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -572,23 +573,23 @@ def plan_progress(exam: Exam, tasks: list[ReviewTask]) -> dict:
     }
 
 
-def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float | None = None) -> int:
-    """某天打勾 / 取消打勾后，把「还没学」的知识点从今天起到考试重新排一遍，返回改动的任务行数。
+@dataclass(frozen=True)
+class ReviewScheduleChange:
+    day: date
+    task: ReviewTask | None
+    topics: list[dict] | None   # None 表示移除已有任务行
 
-    - 已完成和手工编辑的日期原样保留，其知识点以该日期为基准安排回顾；
-    - 今天之前的行一律不动，行 id 保持稳定（前端拿 id 勾选）；
-    - 其余知识点按原规则重排，今天到考试每个日历日一行：已有的行复用，缺的补、多的删。
-    同样的数据重复调用结果一致（第二次改动数为 0）。
-    """
-    tasks = db.query(ReviewTask).filter_by(exam_id=exam.id).order_by(ReviewTask.day, ReviewTask.id).all()
-    today = _now().date()
-    exam_day = _as_date(exam.exam_date)
-    if not tasks or exam_day < today:
-        return 0                               # 没有任务行，或考试已经结束：不重排
+
+def review_schedule_changes(
+    tasks: list[ReviewTask], exam_day: date, current_day: date, hours_per_day: float | None = None,
+) -> tuple[list[ReviewScheduleChange], list[dict]]:
+    """计算重排差异及未排入的知识点。已完成、手动编辑和历史日期保持原样。"""
+    if not tasks or exam_day < current_day:
+        return [], []
+    start_day, horizon = _plan_span(exam_day, current_day)
     by_day: dict[date, list[ReviewTask]] = {}
     for t in tasks:
         by_day.setdefault(t.day.date(), []).append(t)
-    rows = [group[0] for group in by_day.values()]          # 每个日历日只认一行（id 最小的那行）
 
     blocked: set[int] = set()                  # 已完成或手动编辑的日期由现有任务占用
     learned: list[tuple[int, dict]] = []
@@ -598,7 +599,7 @@ def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float |
     for t in tasks:
         if not (t.done or t.customized):
             continue
-        offset = (t.day.date() - today).days
+        offset = (t.day.date() - start_day).days
         if offset >= 0:
             blocked.add(offset)
         for item in t.topics_list():
@@ -617,32 +618,55 @@ def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float |
                 pool.append(item)
 
     chapters = [c for c in dict.fromkeys(str(p.get("chapter") or "") for p in pool) if c]
-    warmup_done = sum(1 for t in tasks if t.done and t.day.date() >= today
+    warmup_done = sum(1 for t in tasks if t.done and t.day.date() >= current_day
                       for item in t.topics_list() if item.get("chapter") == WARMUP_CHAPTER)
-    start_day, horizon = _plan_span(exam_day, today)
     days = _arrange(pool, horizon, clamp_hours(hours_per_day), blocked=blocked, learned=learned,
                     chapters=chapters, warmup_done=warmup_done)
 
-    changed = 0
-    anchor = rows[0].day.date()                # 计划的第一天：order_index 以它为基准，和最初建计划时一致
+    changes = []
     for offset, items in enumerate(days):
         day = start_day + timedelta(days=offset)
         row = by_day[day][0] if day in by_day else None
         if row is not None and (row.done or row.customized):
             continue
-        payload = json.dumps(items, ensure_ascii=False)
-        if row is None:
-            db.add(ReviewTask(user_id=exam.user_id, exam_id=exam.id, day=_midnight(day), topics=payload,
-                              order_index=(day - anchor).days))
-        elif row.topics == payload:
+        if row is None or row.topics_list() != items:
+            changes.append(ReviewScheduleChange(day, row, items))
+    for task in tasks:
+        day = task.day.date()
+        if (not (task.done or task.customized) and day >= current_day
+                and (day > exam_day or task is not by_day[day][0])):
+            changes.append(ReviewScheduleChange(day, task, None))
+    placed = {_key(item) for items in days for item in items if is_learn(item)}
+    return changes, [item for item in pool if _key(item) not in placed]
+
+
+def review_tasks(db: Session, exam: Exam, *, lock: bool = False) -> list[ReviewTask]:
+    query = (db.query(ReviewTask).filter_by(exam_id=exam.id, user_id=exam.user_id)
+             .order_by(ReviewTask.day, ReviewTask.id))
+    return query.with_for_update().all() if lock else query.all()
+
+
+def apply_review_schedule(db: Session, exam: Exam, changes: list[ReviewScheduleChange], anchor: date) -> None:
+    for change in changes:
+        if change.topics is None:
+            db.delete(change.task)
             continue
+        payload = json.dumps(change.topics, ensure_ascii=False)
+        if change.task is None:
+            db.add(ReviewTask(user_id=exam.user_id, exam_id=exam.id, day=_midnight(change.day),
+                              topics=payload, order_index=(change.day - anchor).days))
         else:
-            row.topics = payload
-        changed += 1
-    for t in tasks:                            # 多余的行：考试之后的、同一天重复的、还没完成的
-        if (not (t.done or t.customized) and t.day.date() >= today
-                and (t.day.date() > exam_day or t is not by_day[t.day.date()][0])):
-            db.delete(t)
-            changed += 1
+            change.task.topics = payload
+
+
+def reschedule_after_progress(db: Session, exam: Exam, *, hours_per_day: float | None = None) -> int:
+    """把还没学的知识点从今天排到考试，复用已有日期行并返回改动的行数。"""
+    tasks = review_tasks(db, exam)
+    current_day = today()
+    exam_day = _as_date(exam.exam_date)
+    if not tasks or exam_day < current_day:
+        return 0
+    changes, _ = review_schedule_changes(tasks, exam_day, current_day, hours_per_day)
+    apply_review_schedule(db, exam, changes, tasks[0].day.date())
     db.commit()
-    return changed
+    return len(changes)

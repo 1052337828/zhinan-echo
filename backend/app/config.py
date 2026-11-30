@@ -50,6 +50,7 @@ class Settings(BaseSettings):
 
     # 演示与开放程度
     seed_demo: bool = True              # 启动时是否创建演示账号 demo1 / demo2 / demo3
+    zhinan_materials_dir: str = ""      # 真实演示资料根目录（留空时退回到项目下「学习资料」或内置多格式演示课件）
     allow_register: bool = True         # 是否开放注册
     chat_rate_limit_per_hour: int = 120  # 每个用户每小时最多发起多少轮对话（保护模型额度）
     # 允许访问的主机名 / IP，逗号分隔（防 Host 头伪造）。留空 = 不限制
@@ -62,7 +63,7 @@ class Settings(BaseSettings):
     smtp_password: str = ""
 
     data_dir: str = "./data"
-    max_upload_mb: int = 50
+    max_upload_mb: int = 100
     # 对话里「按路径导入文件」时额外允许读取的目录，逗号或分号分隔。
     # 默认只放行数据目录下的 imports/、seed_files/ 和项目里的「学习资料」目录。
     import_dirs: str = ""

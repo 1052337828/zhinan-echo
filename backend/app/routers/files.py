@@ -333,8 +333,8 @@ def preview_file(file_id: int, user: User = Depends(get_user_flexible), db: Sess
 def slide_preview(file_id: int, user: User = Depends(get_user_flexible), db: Session = Depends(get_db)):
     """Render the original slide layout while preserving download and text preview."""
     f = _get_owned_file(file_id, user, db)
-    if _ext_of(f.filename) != "pptx":
-        raise HTTPException(415, "这项预览仅支持 PPTX 课件")
+    if _ext_of(f.filename) not in ("ppt", "pptx"):
+        raise HTTPException(415, "这项预览仅支持 PPT 和 PPTX 课件")
     try:
         pdf = render_slide_preview(f.stored_path)
     except SlidePreviewError as exc:
@@ -417,7 +417,7 @@ def delete_file(file_id: int, user: User = Depends(get_current_user), db: Sessio
     vector_store.remove_file(user.id, f.id)
     if f.stored_path and os.path.exists(f.stored_path):
         os.unlink(f.stored_path)
-    if f.stored_path and _ext_of(f.filename) == "pptx":
+    if f.stored_path and _ext_of(f.filename) in ("ppt", "pptx"):
         preview_path(Path(f.stored_path)).unlink(missing_ok=True)
     db.delete(f)
     db.commit()

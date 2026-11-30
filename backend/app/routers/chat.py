@@ -20,6 +20,7 @@ from ..database import SessionLocal, get_db
 from ..models import ChatMessage, ChatSession, User
 from ..schemas import ChatIn, MessageOut
 from ..security import get_current_user
+from ..services.exam_change import preview_exam_notice
 from .ddl import preview_ocr_image, read_ocr_image
 from .files import MAX_FILES_PER_REQUEST, upload_documents
 
@@ -88,6 +89,20 @@ def _finish(db: Session, user: User, session: ChatSession, user_msg: ChatMessage
     return assistant_msg
 
 
+def _exam_notice_reply(change: dict) -> dict:
+    if change["status"] == "preview":
+        return {"reply": "找到了已有的考试，请核对改期预览。",
+                "cards": [{"type": "exam_change", "data": change}], "intent": "exam_change"}
+    return {"reply": change["message"], "cards": [], "intent": "exam_change"}
+
+
+async def _run_chat(db: Session, user: User, message: str, history: list[dict], **kwargs) -> dict:
+    change = preview_exam_notice(db, user.id, message)
+    if change is not None:
+        return _exam_notice_reply(change)
+    return await run_agent(db, user, message, history, **kwargs)
+
+
 @router.post("", response_model=MessageOut)
 async def chat(body: ChatIn, user: User = Depends(get_current_user),
                db: Session = Depends(get_db)):
@@ -95,7 +110,7 @@ async def chat(body: ChatIn, user: User = Depends(get_current_user),
     _admit(user.id)
     session, history, user_msg = _prepare(db, user, body)
     try:
-        result = await run_agent(db, user, body.message, history, session_id=session.id)
+        result = await _run_chat(db, user, body.message, history, session_id=session.id)
         assistant_msg = _finish(db, user, session, user_msg, result)
     except Exception:  # noqa: BLE001
         db.rollback()
@@ -132,6 +147,7 @@ async def chat_attachments(
     _admit(user.id)
 
     attachments, image_context, candidates, cards, replies = [], [], [], [], []
+    exam_notices = {}
     for image in images:
         item = {"name": image.filename or "截图", "kind": "image"}
         attachments.append(item)
@@ -147,8 +163,13 @@ async def chat_attachments(
         except HTTPException as exc:
             replies.append(f"「{item['name']}」无法识别：{exc.detail}")
             continue
-        image_context.append({"name": item["name"], "text": preview["ocr_text"][:2000]})
-        candidates.extend(preview["items"])
+        change = preview.get("exam_change")
+        if change:
+            key = change.get("confirmation", {}).get("revision") or change["message"]
+            exam_notices[key] = change
+        else:
+            image_context.append({"name": item["name"], "text": preview["ocr_text"][:2000]})
+            candidates.extend(preview["items"])
 
     attachments.extend({"name": file.filename or "未命名", "kind": "file"} for file in files)
     body = ChatIn(message=message.strip() or ("识图提取截止时间" if images else "上传文件"),
@@ -174,7 +195,18 @@ async def chat_attachments(
             replies.append(f"已入库 {len(uploaded)} 份资料。")
 
     intent = ""
-    if message.strip():
+    text_change = preview_exam_notice(db, user.id, message) if message.strip() else None
+    if text_change:
+        key = text_change.get("confirmation", {}).get("revision") or text_change["message"]
+        exam_notices[key] = text_change
+    if exam_notices:
+        for change in exam_notices.values():
+            result = _exam_notice_reply(change)
+            if result["reply"] not in replies:
+                replies.append(result["reply"])
+            cards.extend(result["cards"])
+        intent = "exam_change"
+    elif message.strip():
         context = {"已入库文件": [f["filename"] for f in uploaded], "截图": image_context}
         try:
             result = await run_agent(db, user, body.message, history, session_id=session.id,
@@ -229,7 +261,7 @@ async def chat_stream(body: ChatIn, user: User = Depends(get_current_user),
             me = own.get(User, user_id)
             queue.put_nowait({"type": "meta", "session_id": session_id, "user_message_id": user_msg_id})
             started = time.monotonic()
-            result = await run_agent(own, me, text, history, session_id=session_id, emit=queue.put_nowait)
+            result = await _run_chat(own, me, text, history, session_id=session_id, emit=queue.put_nowait)
             assistant_msg = _finish(own, me, own.get(ChatSession, session_id),
                                     own.get(ChatMessage, user_msg_id), result)
             logger.info("对话完成 用户=%s 会话=%s 意图=%s 耗时=%.1fs", user_id, session_id,

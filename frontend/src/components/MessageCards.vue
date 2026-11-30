@@ -7,7 +7,8 @@ import { toPickerValue } from './viewUtils'
 import PdfViewer from './PdfViewer.vue'
 import SlideViewer from './SlideViewer.vue'
 import MarkdownViewer from './MarkdownViewer.vue'
-import { renderDocxFromUrl, splitPptxSlides, type PptxSlideCard } from '../utils/docxPreview'
+import ExamChangeCard from './ExamChangeCard.vue'
+import { renderDocxFromUrl } from '../utils/docxPreview'
 
 const props = defineProps<{
   cards: any[]
@@ -75,7 +76,6 @@ const previewFile = ref<any>(null)
 const previewUrl = ref('')
 const previewText = ref('')
 const previewHtml = ref('')
-const previewSlides = ref<PptxSlideCard[]>([])
 const previewLoading = ref(false)
 const TEXT_EXT = ['md', 'markdown', 'txt', 'text']
 const showPreview = ref(false)
@@ -99,12 +99,11 @@ async function openPreview(f: any) {
   previewUrl.value = ''
   previewText.value = ''
   previewHtml.value = ''
-  previewSlides.value = []
   showPreview.value = true
   previewLoading.value = true
   try {
     const ext = extOf(f)
-    if (ext === 'pptx') return
+    if (ext === 'pptx' || ext === 'ppt') return
     const baseUrl = await api.previewUrl(f.id)
     previewUrl.value = baseUrl
     if (TEXT_EXT.includes(ext)) {
@@ -117,11 +116,6 @@ async function openPreview(f: any) {
         const detail = await api.fileDetail(f.id).catch(() => null)
         previewText.value = (detail?.content || '').slice(0, 60000)
       }
-    } else if (ext === 'ppt') {
-      const detail = await api.fileDetail(f.id).catch(() => null)
-      const slides = splitPptxSlides(detail?.content || '', Array.isArray(detail?.outline) ? detail.outline : [])
-      if (slides.length) previewSlides.value = slides
-      else previewText.value = (detail?.content || '').slice(0, 60000)
     } else if (ext === 'doc') {
       const detail = await api.fileDetail(f.id).catch(() => null)
       previewText.value = (detail?.content || '').slice(0, 60000)
@@ -209,7 +203,6 @@ function closePreview() {
   previewUrl.value = ''
   previewText.value = ''
   previewHtml.value = ''
-  previewSlides.value = []
 }
 async function download(f: any) {
   if (!f?.id) return
@@ -232,11 +225,10 @@ async function undoAdded(card: any) {
 const previewKind = computed(() => {
   const t = previewFile.value ? extOf(previewFile.value) : ''
   if (t === 'pdf') return 'pdf'
-  if (t === 'pptx') return 'slides'
+  if (t === 'pptx' || t === 'ppt') return 'slides'
   if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(t)) return 'image'
   if (['md', 'markdown'].includes(t) && previewText.value) return 'markdown'
   if (previewHtml.value) return 'docx'
-  if (previewSlides.value.length) return 'pptx'
   if (previewText.value) return 'text'
   return 'other'
 })
@@ -410,6 +402,8 @@ const previewKind = computed(() => {
         </div>
       </template>
 
+      <ExamChangeCard v-else-if="card.type === 'exam_change' && card.data" :change="card.data" />
+
       <!-- 截图 / 群通知识别出的 DDL 候选确认卡片 -->
       <template v-else-if="card.type === 'ddl_candidates' && card.data">
         <div class="card-title">
@@ -546,15 +540,6 @@ const previewKind = computed(() => {
       <img v-else-if="previewKind === 'image'" :src="previewUrl" class="preview-img" />
       <MarkdownViewer v-else-if="previewKind === 'markdown'" :content="previewText" height="68vh" />
       <div v-else-if="previewKind === 'docx'" class="preview-docx" v-html="previewHtml"></div>
-      <div v-else-if="previewKind === 'pptx'" class="preview-pptx">
-        <div v-for="sl in previewSlides" :key="sl.page" class="pv-slide">
-          <div class="pv-slide-head">
-            <span class="pv-slide-page">第 {{ sl.page }} 页</span>
-            <span class="pv-slide-title">{{ sl.title }}</span>
-          </div>
-          <div v-if="sl.body" class="pv-slide-body">{{ sl.body }}</div>
-        </div>
-      </div>
       <pre v-else-if="previewKind === 'text'" class="preview-text">{{ previewText }}</pre>
       <div v-else class="preview-fallback">
         <div class="fb-icon"><el-icon :size="28"><Document /></el-icon></div>
@@ -732,12 +717,6 @@ body[data-theme="dark"] .brief-warn { color: #F593A3; }
 }
 .preview-docx :deep(table) { width: 100%; border-collapse: collapse; margin: 10px 0; }
 .preview-docx :deep(th), .preview-docx :deep(td) { border: 1px solid var(--line-1); padding: 6px 10px; }
-.preview-pptx { width: 100%; max-height: 68vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
-.pv-slide { padding: 12px 15px; border-radius: var(--r-sm); border: 1px solid var(--line-1); background: var(--white); }
-.pv-slide-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px; }
-.pv-slide-page { font-size: 11px; font-weight: 600; color: var(--brand); background: var(--brand-6); padding: 1px 7px; border-radius: 5px; }
-.pv-slide-title { font-size: 14px; font-weight: 600; color: var(--ink-1); }
-.pv-slide-body { font-size: 13px; line-height: 1.75; color: var(--ink-2); white-space: pre-wrap; }
 
 /* 确认卡片按钮 */
 .confirm-ops { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -863,7 +842,6 @@ body[data-theme="dark"] .brief-warn { color: #F593A3; }
   .chat-quote-dialog .md-viewer { --mv-height: calc(100dvh - 230px) !important; }
   .chat-quote-dialog .preview-img { align-self: center; max-height: calc(100dvh - 200px); }
   .chat-quote-dialog .preview-docx,
-  .chat-quote-dialog .preview-pptx,
   .chat-quote-dialog .preview-text { max-height: calc(100dvh - 200px); }
 }
 </style>

@@ -4,7 +4,6 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, clearToken } from '../api'
 import CalendarSubscribePanel from './CalendarSubscribePanel.vue'
 import { broadcast, onNavigate, takeNavigation } from './echoBus'
-import { copyText } from './viewUtils'
 import { isDesktopApp } from '../utils/desktop'
 
 const emit = defineEmits<{ (e: 'logout'): void }>()
@@ -35,7 +34,6 @@ const isDemo = ref(false)
 const demoUsername = ref('')
 const resettingDemo = ref(false)
 const isDesktop = isDesktopApp()
-const serverOrigin = typeof window !== 'undefined' ? window.location.origin : ''
 
 // 多服务商模型配置（类似 ZCode / DeepSeek harness：多配置档 + 拉取模型 + 一键切换）
 type ProviderItem = {
@@ -378,11 +376,33 @@ async function clearKey() {
 }
 
 // ── 数据与隐私：数据由用户自己做主 ──
-async function copyServerOrigin() {
-  if (!serverOrigin) return
-  const ok = await copyText(serverOrigin)
-  if (ok) ElMessage.success('已复制当前服务地址，可直接粘贴到 Chrome 扩展设置中')
+const windowsDownloadRoot = '/downloads/windows/'
+const windowsDownloads = ref<Array<{ filename: string; label: string }>>([])
+const windowsDownloadsLoading = ref(false)
+
+async function loadWindowsDownloads() {
+  windowsDownloadsLoading.value = true
+  try {
+    const response = await fetch(windowsDownloadRoot + 'SHA256SUMS.txt', { cache: 'no-cache' })
+    if (!response.ok) return
+    const sums = await response.text()
+    const packages = Array.from(sums.matchAll(
+      /^[a-f0-9]{64} +\*?(ZhinanEcho-[0-9.]+-Windows-x64-(Portable\.zip|Setup\.exe))\r?$/gim,
+    ))
+    windowsDownloads.value = packages.map(([, filename, kind]) => ({
+      filename: filename!,
+      label: kind === 'Portable.zip' ? '下载便携版 ZIP' : '下载安装版 EXE',
+    }))
+  } catch {
+    windowsDownloads.value = []
+  } finally {
+    windowsDownloadsLoading.value = false
+  }
 }
+
+watch(active, tab => {
+  if (tab === 'ecosystem' && !windowsDownloads.value.length) void loadWindowsDownloads()
+})
 
 function downloadExtensionZip() {
   const a = document.createElement('a')
@@ -553,35 +573,36 @@ onNavigate('settings', (nav) => {
                 <el-icon><Download /></el-icon><span class="btn-text">下载扩展压缩包 (.zip)</span>
               </el-button>
             </div>
-            <div class="eco-url-row">
-              <span class="eco-url-label">当前服务地址</span>
-              <code class="eco-code">{{ serverOrigin }}</code>
-              <el-button size="small" @click="copyServerOrigin">复制地址</el-button>
-            </div>
             <ol class="eco-steps">
               <li>点击上方「下载扩展压缩包 (.zip)」并解压，得到 <code>zhinan-echo-extension</code> 文件夹。</li>
               <li>在 Chrome / Edge 地址栏打开 <code>chrome://extensions</code>，开启右上角「开发者模式」。</li>
               <li>点击「加载已解压的扩展程序」，选择解压后的 <code>zhinan-echo-extension</code> 文件夹。</li>
-              <li>点击浏览器右上角扩展图标，填入上方服务地址并登录，即可在任意网页右键划词采集 DDL。</li>
+              <li>点击浏览器右上角扩展图标，用知南·Echo 网页账号登录，即可在任意网页右键划词采集 DDL。</li>
             </ol>
           </div>
 
           <div class="section">
             <div class="sec-title">
-              Windows 离线桌面版
-              <span class="eco-badge">{{ isDesktop ? '当前运行于桌面端' : '支持完全本地离线运行' }}</span>
+              Windows 桌面版
             </div>
             <p class="sec-desc">
-              面向 Windows 10/11（x64）提供免安装便携版（Portable.zip）与安装向导（Setup.exe），内置本地 Python 后端与 SQLite 数据库，断网也可离线查阅课件、管理 DDL 与复习计划。
+              支持 Windows 10/11（x64）。用网页账号登录，即可查看与编辑同一份资料、DDL 和复习计划。
+            </p>
+            <div v-if="windowsDownloads.length" class="eco-actions eco-dl-row">
+              <a v-for="item in windowsDownloads" :key="item.filename"
+                 class="el-button el-button--primary" :href="windowsDownloadRoot + item.filename"
+                 :download="item.filename">
+                <el-icon><Download /></el-icon><span class="btn-text">{{ item.label }}</span>
+              </a>
+              <a class="el-button" :href="windowsDownloadRoot + 'SHA256SUMS.txt'" download="SHA256SUMS.txt">SHA-256 校验值</a>
+            </div>
+            <p v-else class="sec-desc" role="status">
+              {{ windowsDownloadsLoading ? '正在获取 Windows 下载链接…' : '当前站点暂无 Windows 安装包下载。' }}
             </p>
             <div class="eco-meta-list">
               <div class="eco-meta-item">
-                <b>本地数据安全</b>
-                <span>课件原件、向量索引与任务全部保存在本机目录，支持随用随导备份。</span>
-              </div>
-              <div class="eco-meta-item">
-                <b>项目内构建产物</b>
-                <span>位于 <code>dist/windows/</code>（绿色免安装版与安装程序双交付）。</span>
+                <b>本机离线工作区</b>
+                <span>已有桌面资料可从「工作区 → 本机离线工作区」打开。离线工作区单独保存数据。</span>
               </div>
             </div>
           </div>
@@ -1228,17 +1249,6 @@ body[data-theme="dark"] .theme-card.active {
 .prov-dialog-footer { display: flex; align-items: center; gap: 8px; width: 100%; }
 
 /* 多端工具中心 */
-.eco-url-row {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 9px 12px; margin-bottom: 12px;
-  border-radius: var(--r-sm); border: 1px solid var(--line-1);
-  background: var(--brand-7);
-}
-.eco-url-label { font-size: 12px; font-weight: 600; color: var(--ink-3); }
-.eco-code {
-  flex: 1; min-width: 160px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px; color: var(--ink-1); word-break: break-all;
-}
 .eco-steps {
   margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); line-height: 1.85;
 }

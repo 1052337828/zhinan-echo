@@ -8,7 +8,8 @@
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
-import { api } from '../api'
+import { api, type ExamChangeNotice } from '../api'
+import ExamChangeCard from './ExamChangeCard.vue'
 import { broadcast } from './echoBus'
 import { toPickerValue } from './viewUtils'
 import '../views/features.css'
@@ -78,6 +79,7 @@ const committing = ref(false)
 const looked = ref(false)        // 是否已经识别过一次
 const message = ref('')          // 后端给的一句话说明（没识别到时给用户看）
 const rows = ref<Row[]>([])
+const examChange = ref<ExamChangeNotice | null>(null)
 const resultEl = ref<HTMLElement | null>(null)
 
 // 截图识别
@@ -160,6 +162,7 @@ function selectAll() {
 function applyResult(d: any) {
   const list: Candidate[] = Array.isArray(d?.items) ? d.items : []
   message.value = d?.message || ''
+  examChange.value = d?.exam_change || null
   rows.value = list.map((raw, i) => {
     const c: Candidate = { ...raw }
     c.title = c.title || ''
@@ -180,6 +183,7 @@ async function recognize(content: string) {
   const t = (content || '').trim()
   if (t.length < 2) return ElMessage.warning('先粘贴一段写了截止时间的文字')
   recognizing.value = true
+  examChange.value = null
   try {
     applyResult(await api.extractDdlPreview(t))
   } catch { /* api 层已提示 */ } finally { recognizing.value = false }
@@ -223,6 +227,7 @@ async function runOcr(file: File) {
   const form = new FormData()
   form.append('image', file)
   recognizing.value = true
+  examChange.value = null
   ocrDown.value = ''
   ocrEngine.value = ''
   try {
@@ -288,6 +293,7 @@ function reset() {
   rows.value = []
   looked.value = false
   message.value = ''
+  examChange.value = null
   ocrText.value = ''
   ocrDown.value = ''
   ocrEngine.value = ''
@@ -348,7 +354,10 @@ function reset() {
       </div>
 
       <!-- 识别结果 -->
-      <div v-if="looked && !rows.length && !recognizing" ref="resultEl" class="result">
+      <div v-if="examChange && !recognizing" ref="resultEl">
+        <ExamChangeCard :key="examChange.status === 'preview' ? examChange.confirmation.revision : examChange.message" :change="examChange" />
+      </div>
+      <div v-else-if="looked && !rows.length && !recognizing" ref="resultEl" class="result">
         <div class="result-empty">
           <el-icon :size="16"><Search /></el-icon>
           <div>
@@ -424,10 +433,10 @@ function reset() {
 
     <template #footer>
       <div class="fx-dialog-footer">
-        <span class="fx-hint">{{ rows.length ? `已勾选 ${checkedRows.length} / ${rows.length} 条` : '确认之前不会写入看板' }}</span>
+        <span v-if="!examChange" class="fx-hint">{{ rows.length ? `已勾选 ${checkedRows.length} / ${rows.length} 条` : '确认之前不会写入看板' }}</span>
         <div class="fx-grow" />
-        <el-button @click="visible = false">取消</el-button>
-        <el-button type="primary" :loading="committing" :disabled="!checkedRows.length" @click="commit">
+        <el-button @click="visible = false">{{ examChange ? '关闭' : '取消' }}</el-button>
+        <el-button v-if="!examChange" type="primary" :loading="committing" :disabled="!checkedRows.length" @click="commit">
           确认添加 {{ checkedRows.length }} 条
         </el-button>
       </div>

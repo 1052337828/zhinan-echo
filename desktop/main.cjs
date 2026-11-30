@@ -7,6 +7,7 @@ const path = require('node:path')
 const readline = require('node:readline')
 
 const PRODUCT = '知南·Echo'
+const WEB_ORIGIN = 'https://122.51.170.64'
 const APP_ID = 'cn.zhianxingluo.zhinan-echo'
 const PORT_FILE = 'desktop-port.txt'
 const STORE = path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'ZhinanEcho')
@@ -18,6 +19,9 @@ const SECURE_WEB = { sandbox: true, contextIsolation: true, nodeIntegration: fal
 let mainWindow
 let backend
 let origin
+let localOrigin
+let browserAgent
+let switching = false
 let exiting = false
 let stopped = false
 
@@ -119,9 +123,12 @@ function startBackend() {
       clearTimeout(timeout)
       lines.close()
       reject(new Error(`本地服务已退出（${code ?? '已停止'}）。`))
-      if (origin && !exiting && mainWindow && !mainWindow.isDestroyed()) {
-        dialog.showErrorBox(PRODUCT, '本地服务已退出。请重新打开知南·Echo。')
-        app.quit()
+      const usingLocal = localOrigin && origin === localOrigin
+      localOrigin = undefined
+      if (usingLocal && !exiting && mainWindow && !mainWindow.isDestroyed()) {
+        origin = undefined
+        dialog.showErrorBox(PRODUCT, '本地服务已退出。可从工作区菜单重新打开。')
+        void mainWindow.loadFile(path.join(__dirname, 'startup.html')).catch(() => {})
       }
     })
     lines.on('line', line => {
@@ -150,26 +157,82 @@ function stopBackend() {
   })
 }
 
+async function openWorkspace(local = false) {
+  if (switching || exiting || !mainWindow || mainWindow.isDestroyed()) return
+  if (origin && origin === (local ? localOrigin : WEB_ORIGIN)) return
+  switching = true
+  const previousOrigin = origin
+  try {
+    if (local && !localOrigin) localOrigin = await startBackend()
+    const nextOrigin = local ? localOrigin : WEB_ORIGIN
+    const healthPath = local ? '/api/health' : '/api/status'
+    const health = await fetch(nextOrigin + healthPath, { signal: AbortSignal.timeout(8000), redirect: 'error' })
+    if (!health.ok) throw new Error('Workspace unavailable.')
+    const status = await health.json()
+    if (local ? !status.ok : status.status !== 'running') throw new Error('Workspace unavailable.')
+    if (exiting || !mainWindow || mainWindow.isDestroyed()) return
+
+    origin = nextOrigin
+    const agent = local ? `${browserAgent} ZhinanEchoDesktop/${app.getVersion()}` : browserAgent
+    mainWindow.webContents.setUserAgent(agent)
+    await mainWindow.loadURL(`${origin}/`, { userAgent: agent })
+  } catch {
+    origin = previousOrigin
+    if (exiting || !mainWindow || mainWindow.isDestroyed()) return
+    if (previousOrigin && !inApp(mainWindow.webContents.getURL())) {
+      const agent = previousOrigin === localOrigin ? `${browserAgent} ZhinanEchoDesktop/${app.getVersion()}` : browserAgent
+      mainWindow.webContents.setUserAgent(agent)
+      await mainWindow.loadURL(previousOrigin + '/', { userAgent: agent }).catch(() => {})
+    }
+    if (local) {
+      dialog.showErrorBox(PRODUCT, `本机离线工作区打开失败。启动日志位于 ${LOGS}。`)
+    } else {
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: PRODUCT,
+        message: '暂时无法连接网页账号工作区',
+        detail: '可检查网络后从「工作区」菜单重试，也可以打开本机离线工作区。',
+        buttons: ['确定', '打开离线工作区'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (answer.response === 1) {
+        switching = false
+        await openWorkspace(true)
+      }
+    }
+  } finally {
+    switching = false
+  }
+}
+
 async function launch() {
-  Menu.setApplicationMenu(null)
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: '工作区', submenu: [
+      { label: '网页账号工作区', click: () => void openWorkspace() },
+      { label: '本机离线工作区', click: () => void openWorkspace(true) },
+      { type: 'separator' },
+      { label: '退出', role: 'quit' },
+    ] },
+    { label: '编辑', role: 'editMenu' },
+  ]))
   localPermissions()
   mainWindow = new BrowserWindow({
     title: PRODUCT, width: 1240, height: 820, minWidth: 520, minHeight: 580,
-    show: false, backgroundColor: '#F7F6FA', autoHideMenuBar: true,
+    show: false, backgroundColor: '#F7F6FA',
     icon: path.join(__dirname, 'assets', 'icon.png'), webPreferences: SECURE_WEB,
   })
   protectWindow(mainWindow)
+  mainWindow.on('page-title-updated', event => {
+    event.preventDefault()
+    if (mainWindow) mainWindow.setTitle(origin === WEB_ORIGIN ? `${PRODUCT} · 网页账号工作区`
+      : origin ? `${PRODUCT} · 本机离线工作区` : PRODUCT)
+  })
   mainWindow.once('ready-to-show', () => mainWindow.show())
   mainWindow.on('closed', () => { mainWindow = null })
-  const currentUA = mainWindow.webContents.getUserAgent()
-  mainWindow.webContents.setUserAgent(`${currentUA} ZhinanEchoDesktop/${app.getVersion()}`)
+  browserAgent = mainWindow.webContents.getUserAgent()
   await mainWindow.loadFile(path.join(__dirname, 'startup.html'))
-  if (exiting) return
-  origin = await startBackend()
-  if (exiting || !mainWindow) return
-  const health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
-  if (!health.ok || !(await health.json()).ok) throw new Error('本地服务的健康检查失败。')
-  if (!exiting && mainWindow) await mainWindow.loadURL(`${origin}/`)
+  if (!exiting) await openWorkspace()
 }
 
 if (!app.requestSingleInstanceLock()) {

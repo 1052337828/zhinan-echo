@@ -520,7 +520,7 @@ def _find_materials_dir() -> Path | None:
     p = _project_root() / "学习资料"
     if p.exists() and p.is_dir():
         return p
-    env = os.environ.get("ZHINAN_MATERIALS_DIR")
+    env = (os.environ.get("ZHINAN_MATERIALS_DIR") or settings.zhinan_materials_dir or "").strip()
     if env:
         ep = Path(env)
         if ep.exists() and ep.is_dir():
@@ -575,6 +575,49 @@ def _copy_into_data_area(src: Path, dst_dir: Path, course_folder: str, safe_pref
 
 def _make_standard_course(folder: str) -> str:
     return FOLDER_COURSE_MAP.get(folder, folder)
+
+
+def _folder_doc_type_hint(subpath: str) -> str | None:
+    """根据子目录名给出资料类型兜底提示（如 PPT与教材 -> 课件，期末试卷/习题 -> 试题）。"""
+    low = (subpath or "").lower()
+    if any(k in low for k in ("试卷", "试题", "习题", "作业", "真题", "题库")):
+        return "试题"
+    if any(k in low for k in ("课件", "ppt", "讲义", "slide")):
+        return "课件"
+    if any(k in low for k in ("复习", "笔记", "总结", "参考")):
+        return "笔记"
+    return None
+
+
+# 当真实资料库不含「操作系统」课程时，把 demo1 里原本挂在操作系统下的示例 DDL 平滑映射到真实课程
+_DEMO1_DDL_COURSE_FALLBACKS: dict[str, tuple[str, str, str]] = {
+    "操作系统 实验3：进程调度模拟": (
+        "面向对象程序设计 实验3：多态与虚函数模拟",
+        "实现图形类继承体系与虚函数动态绑定，对比静态与动态联编并提交实验报告",
+        "面向对象",
+    ),
+    "操作系统 小论文：虚拟内存与页面置换演进": (
+        "数据库系统 课程设计：关系模式规范化与索引优化",
+        "设计满足 3NF/BCNF 的校园选课数据库，分析 B+ 树索引与查询优化方案",
+        "数据库",
+    ),
+    "操作系统 实验2：多线程生产者-消费者同步": (
+        "面向对象程序设计 实验2：运算符重载与深拷贝",
+        "已完成 Complex 与 String 类实现并通过全部单元测试",
+        "面向对象",
+    ),
+}
+
+
+def _resolve_demo_ddl(title: str, detail: str, keyword: str,
+                      courses: list[Course]) -> tuple[str, str, Course | None]:
+    course = next((c for c in courses if keyword in (c.name or "")), None)
+    if course is None and title in _DEMO1_DDL_COURSE_FALLBACKS:
+        fb_title, fb_detail, fb_kw = _DEMO1_DDL_COURSE_FALLBACKS[title]
+        fb_course = next((c for c in courses if fb_kw in (c.name or "")), None)
+        if fb_course is not None:
+            return fb_title, fb_detail, fb_course
+    return title, detail, course
 
 
 # 示例 DDL 来源标记：
@@ -677,9 +720,9 @@ def refresh_demo_ddls(db: Session, now: datetime | None = None,
             db.query(DDL).filter(DDL.id.in_(stale)).delete(synchronize_session=False)
         courses = db.query(Course).filter_by(user_id=user.id).all()
         for title, detail, days, clock, priority, keyword in samples:
-            course = next((c for c in courses if keyword in (c.name or "")), None)
+            r_title, r_detail, course = _resolve_demo_ddl(title, detail, keyword, courses)
             db.add(DDL(user_id=user.id, course_id=course.id if course else None,
-                       title=title, detail=detail, due_at=_demo_due(now, days, *clock),
+                       title=r_title, detail=r_detail, due_at=_demo_due(now, days, *clock),
                        priority=priority, source=SEED_DDL_SOURCE))
             created += 1
     db.commit()
@@ -715,7 +758,8 @@ async def _ingest_from_catalog(db: Session, user: User, catalog: dict, scope: st
             await ingest_file(db, user.id, str(dst), filename,
                               forced_course_name=course_name,
                               forced_doc_type=it.get("doc_type"),
-                              original_source_path=Path(src_path))
+                              original_source_path=Path(src_path),
+                              use_llm=False)
             db.commit()
             succeeded += 1
         except Exception as exc:  # noqa: BLE001
@@ -756,7 +800,14 @@ async def _ingest_folder(db: Session, user: User, materials_dir: Path,
             break
         try:
             dst = _copy_into_data_area(src, uploads_dir, folder, scope_prefix)
-            await ingest_file(db, user.id, str(dst), src.name, original_source_path=str(src))
+            rel_sub = "/".join(src.relative_to(materials_dir).parts[1:-1])
+            await ingest_file(
+                db, user.id, str(dst), src.name,
+                forced_course_name=_make_standard_course(folder),
+                forced_doc_type=_folder_doc_type_hint(rel_sub),
+                original_source_path=str(src),
+                use_llm=False,
+            )
             db.commit()
             succeeded += 1
         except Exception as exc:  # noqa: BLE001
@@ -1228,7 +1279,7 @@ async def _seed_fallback_md(db: Session, user: User, docs: dict[str, str],
         try:
             if builder(dest):
                 await ingest_file(db, user.id, str(dest), fname,
-                                  forced_course_name=cname, forced_doc_type=dtype)
+                                  forced_course_name=cname, forced_doc_type=dtype, use_llm=False)
                 if replaces:
                     replaced_md.add(replaces)
         except Exception:  # noqa: BLE001
@@ -1245,6 +1296,7 @@ async def _seed_fallback_md(db: Session, user: User, docs: dict[str, str],
                 db, user.id, str(path), filename,
                 forced_course_name=_course_for_seed_file(filename),
                 forced_doc_type=_doc_type_for_seed_file(filename),
+                use_llm=False,
             )
         except Exception:  # noqa: BLE001
             logger.exception("回退 md 资料入库失败: %s", filename)
@@ -1261,12 +1313,12 @@ def _seed_extra_ddls(db: Session, user: User, now: datetime) -> None:
     ):
         db.query(DDL).filter_by(user_id=user.id, source=src).delete(synchronize_session=False)
         for title, detail, days, clock, priority, keyword in sample_map.get(user.username, ()):
-            course = next((c for c in courses if keyword in (c.name or "")), None)
+            r_title, r_detail, course = _resolve_demo_ddl(title, detail, keyword, courses)
             due = (now + timedelta(days=days)).replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
             db.add(DDL(
                 user_id=user.id,
                 course_id=course.id if course else None,
-                title=title, detail=detail, due_at=due,
+                title=r_title, detail=r_detail, due_at=due,
                 priority=priority, status=status, source=src,
             ))
     db.commit()
@@ -1276,17 +1328,21 @@ def _seed_review_plans(db: Session, user: User, now: datetime) -> None:
     """为演示账号创建进行中的真实复习计划（从已入库课件提取知识树，并模拟前 1–2 天已打卡进度）。"""
     specs = {
         "demo1": [
-            ("数据结构", 9, 3, 2.5),      # 9 天后考，已学完前 3 天（进度约 25%~35%）
-            ("操作系统", 14, 3, 2.0),     # 14 天后考，已学完前 3 天（进度约 18%~28%）
+            (("数据结构",), 9, 3, 2.5),               # 9 天后考，已学完前 3 天（进度约 25%~35%）
+            (("操作系统", "计算机网络"), 14, 3, 2.0),  # 14 天后考，优先操作系统，真实资料库下回退到计算机网络
         ],
         "demo2": [
-            ("计算机组成原理", 11, 2, 2.0),
+            (("计算机组成原理", "数字逻辑与计算机组成", "C++ 程序设计"), 11, 2, 2.0),
         ],
     }.get(user.username, [])
 
     today_day = now.date()
-    for cname, days_ahead, done_prefix_days, hours in specs:
-        course = db.query(Course).filter_by(user_id=user.id, name=cname).first()
+    for candidates, days_ahead, done_prefix_days, hours in specs:
+        course = None
+        for cname in candidates:
+            course = db.query(Course).filter_by(user_id=user.id, name=cname).first()
+            if course is not None:
+                break
         if course is None:
             continue
         # 已有计划不重复建
@@ -1332,23 +1388,43 @@ def _seed_chat_sessions(db: Session, user: User, now: datetime) -> None:
         return
     files = db.query(DocumentFile).filter_by(user_id=user.id).all()
 
-    def _find_doc(substr: str) -> DocumentFile | None:
-        return next((f for f in files if substr in (f.filename or "")), None)
+    def _find_doc(*substrs: str) -> DocumentFile | None:
+        for substr in substrs:
+            hit = next((f for f in files if substr in (f.filename or "")), None)
+            if hit is not None:
+                return hit
+        return None
+
+    def _find_page(doc: DocumentFile | None, keywords: tuple[str, ...], default_page: int) -> int:
+        if doc is None:
+            return default_page
+        chunks = (db.query(Chunk.page, Chunk.text)
+                    .filter_by(user_id=user.id, file_id=doc.id)
+                    .order_by(Chunk.chunk_index).all())
+        for kw in keywords:
+            for page, text in chunks:
+                if page and kw in (text or ""):
+                    return int(page)
+        return default_page
 
     if user.username == "demo1":
-        tree_pdf = _find_doc("树与二叉树")
+        tree_pdf = _find_doc("树与二叉树", "树和二叉树")
         os_docx = _find_doc("进程管理")
-        net_pdf = _find_doc("拥塞控制")
+        net_pdf = _find_doc("拥塞控制", "传输层")
+        dp_pdf = _find_doc("动态规划")
 
-        # 会话 1：数据结构问答（带 PDF 精准跳页引用）
+        # 会话 1：数据结构问答（带真实课件精准跳页引用）
         s1 = ChatSession(user_id=user.id, title="二叉树遍历与哈夫曼树考点梳理",
                          created_at=now - timedelta(hours=18))
         db.add(s1)
         db.flush()
+        p_trav = _find_page(tree_pdf, ("先序遍历", "中序遍历", "遍历"), 2) if (tree_pdf and "树与二叉树" not in tree_pdf.filename) else 2
+        p_huff = _find_page(tree_pdf, ("哈夫曼", "赫夫曼", "带权路径"), 3) if (tree_pdf and "树与二叉树" not in tree_pdf.filename) else 3
+        tree_name = tree_pdf.filename if tree_pdf else "数据结构-第5章-树与二叉树（课件）.pdf"
         src_p2 = [{"index": 1, "file_id": tree_pdf.id, "filename": tree_pdf.filename,
-                   "section": "5.3 二叉树的遍历与线索化", "page": 2}] if tree_pdf else []
+                   "section": "二叉树的遍历与线索化", "page": p_trav}] if tree_pdf else []
         src_p3 = [{"index": 1, "file_id": tree_pdf.id, "filename": tree_pdf.filename,
-                   "section": "5.4 哈夫曼树与前缀编码", "page": 3}] if tree_pdf else []
+                   "section": "哈夫曼树与前缀编码", "page": p_huff}] if tree_pdf else []
         db.add_all([
             ChatMessage(
                 session_id=s1.id, user_id=user.id, role="user",
@@ -1358,7 +1434,7 @@ def _seed_chat_sessions(db: Session, user: User, now: datetime) -> None:
             ChatMessage(
                 session_id=s1.id, user_id=user.id, role="assistant",
                 content=(
-                    "根据你上传的《数据结构-第5章-树与二叉树（课件）.pdf》第 2 页整理如下：\n\n"
+                    f"根据你上传的《{tree_name}》第 {p_trav} 页整理如下：\n\n"
                     "### 四种基本遍历方式\n"
                     "- **先序遍历（NLR）**：根 → 左子树 → 右子树\n"
                     "- **中序遍历（LNR）**：左子树 → 根 → 右子树\n"
@@ -1379,7 +1455,7 @@ def _seed_chat_sessions(db: Session, user: User, now: datetime) -> None:
             ChatMessage(
                 session_id=s1.id, user_id=user.id, role="assistant",
                 content=(
-                    "在课件第 3 页「5.4 哈夫曼树与前缀编码」中定义：\n\n"
+                    f"在课件《{tree_name}》第 {p_huff} 页「哈夫曼树与前缀编码」中定义：\n\n"
                     "- **公式**：`WPL = ∑(w_i × l_i)`，其中 `w_i` 为第 `i` 个叶结点的权值，`l_i` 为根到该叶结点的路径边数。\n"
                     "- **速算技巧**：`WPL` 也等于构造过程中**所有非叶结点（每次合并产生的新根）权值之和**，考试验算非常方便。\n"
                     "- **结点总数**：`n` 个叶结点构造的哈夫曼树共有 `2n - 1` 个结点，且不含度为 1 的结点。"
@@ -1389,69 +1465,133 @@ def _seed_chat_sessions(db: Session, user: User, now: datetime) -> None:
             ),
         ])
 
-        # 会话 2：操作系统 & 计网跨课对比问答
-        s2 = ChatSession(user_id=user.id, title="进程调度对比与 TCP 拥塞控制",
-                         created_at=now - timedelta(hours=4))
-        db.add(s2)
-        db.flush()
-        src_multi = []
-        if os_docx:
-            src_multi.append({"index": 1, "file_id": os_docx.id, "filename": os_docx.filename,
-                              "section": "3.4 处理器调度与线程模型", "page": 1})
-        if net_pdf:
-            src_multi.append({"index": len(src_multi) + 1, "file_id": net_pdf.id, "filename": net_pdf.filename,
-                              "section": "4.4 TCP 流量控制与拥塞控制", "page": 3})
-        db.add_all([
-            ChatMessage(
-                session_id=s2.id, user_id=user.id, role="user",
-                content="帮我对比一下 FCFS、SJF 和时间片轮转 RR 调度，另外顺便复习下 TCP 快重传触发条件。",
-                created_at=now - timedelta(hours=4),
-            ),
-            ChatMessage(
-                session_id=s2.id, user_id=user.id, role="assistant",
-                content=(
-                    "结合你的《操作系统》讲义与《计算机网络》第 4 章课件，要点对照如下：\n\n"
-                    "### 1. 进程调度算法对比\n"
-                    "| 算法 | 是否抢占 | 是否会饥饿 | 适用场景 |\n"
-                    "| --- | --- | --- | --- |\n"
-                    "| FCFS 先来先服务 | 非抢占 | 否 | 批处理，但短作业易受长作业护航拖慢 |\n"
-                    "| SJF 短作业优先 | 可选 | 是 | 平均等待时间最优，长作业可能饥饿 |\n"
-                    "| RR 时间片轮转 | 抢占 | 否 | 分时交互系统，公平响应快 |\n\n"
-                    "### 2. TCP 快重传与快恢复（TCP Reno）\n"
-                    "- **触发条件**：发送方连续收到 **3 个重复的 ACK**（即一共收到 4 次同一确认号）。\n"
-                    "- **响应动作**：不等重传计时器超时立即重传缺失报文段；执行快恢复，把 `ssthresh` 设为当前 `cwnd / 2`，`cwnd` 降到新的 `ssthresh` 后进入拥塞避免线性增长。"
+        # 会话 2：跨课对比问答（内置示例用 OS+计网；真实资料库用 算法动态规划+计网）
+        if os_docx is not None:
+            s2 = ChatSession(user_id=user.id, title="进程调度对比与 TCP 拥塞控制",
+                             created_at=now - timedelta(hours=4))
+            db.add(s2)
+            db.flush()
+            src_multi = [{"index": 1, "file_id": os_docx.id, "filename": os_docx.filename,
+                          "section": "3.4 处理器调度与线程模型", "page": 1}]
+            if net_pdf:
+                src_multi.append({"index": 2, "file_id": net_pdf.id, "filename": net_pdf.filename,
+                                  "section": "4.4 TCP 流量控制与拥塞控制", "page": 3})
+            db.add_all([
+                ChatMessage(
+                    session_id=s2.id, user_id=user.id, role="user",
+                    content="帮我对比一下 FCFS、SJF 和时间片轮转 RR 调度，另外顺便复习下 TCP 快重传触发条件。",
+                    created_at=now - timedelta(hours=4),
                 ),
-                cards=json.dumps([{"type": "sources", "data": {"items": src_multi}}] if src_multi else [], ensure_ascii=False),
-                created_at=now - timedelta(hours=4) + timedelta(seconds=10),
-            ),
-        ])
+                ChatMessage(
+                    session_id=s2.id, user_id=user.id, role="assistant",
+                    content=(
+                        "结合你的《操作系统》讲义与《计算机网络》第 4 章课件，要点对照如下：\n\n"
+                        "### 1. 进程调度算法对比\n"
+                        "| 算法 | 是否抢占 | 是否会饥饿 | 适用场景 |\n"
+                        "| --- | --- | --- | --- |\n"
+                        "| FCFS 先来先服务 | 非抢占 | 否 | 批处理，但短作业易受长作业护航拖慢 |\n"
+                        "| SJF 短作业优先 | 可选 | 是 | 平均等待时间最优，长作业可能饥饿 |\n"
+                        "| RR 时间片轮转 | 抢占 | 否 | 分时交互系统，公平响应快 |\n\n"
+                        "### 2. TCP 快重传与快恢复（TCP Reno）\n"
+                        "- **触发条件**：发送方连续收到 **3 个重复的 ACK**（即一共收到 4 次同一确认号）。\n"
+                        "- **响应动作**：不等重传计时器超时立即重传缺失报文段；执行快恢复，把 `ssthresh` 设为当前 `cwnd / 2`，`cwnd` 降到新的 `ssthresh` 后进入拥塞避免线性增长。"
+                    ),
+                    cards=json.dumps([{"type": "sources", "data": {"items": src_multi}}] if src_multi else [], ensure_ascii=False),
+                    created_at=now - timedelta(hours=4) + timedelta(seconds=10),
+                ),
+            ])
+        else:
+            s2 = ChatSession(user_id=user.id, title="动态规划核心性质与 TCP 拥塞控制",
+                             created_at=now - timedelta(hours=4))
+            db.add(s2)
+            db.flush()
+            src_multi = []
+            if dp_pdf:
+                p_dp = _find_page(dp_pdf, ("最优子结构", "重叠子问题", "动态规划"), 2)
+                src_multi.append({"index": 1, "file_id": dp_pdf.id, "filename": dp_pdf.filename,
+                                  "section": "动态规划基本要素", "page": p_dp})
+            if net_pdf:
+                p_net = _find_page(net_pdf, ("拥塞控制", "快重传", "慢启动"), 3)
+                src_multi.append({"index": len(src_multi) + 1, "file_id": net_pdf.id, "filename": net_pdf.filename,
+                                  "section": "TCP 拥塞控制与可靠传输", "page": p_net})
+            db.add_all([
+                ChatMessage(
+                    session_id=s2.id, user_id=user.id, role="user",
+                    content="帮我总结一下动态规划适用的基本要素，另外顺便复习下 TCP 拥塞控制和快重传触发条件。",
+                    created_at=now - timedelta(hours=4),
+                ),
+                ChatMessage(
+                    session_id=s2.id, user_id=user.id, role="assistant",
+                    content=(
+                        "结合你的《算法设计与分析》动态规划课件与《计算机网络》传输层课件，要点对照如下：\n\n"
+                        "### 1. 动态规划适用要素\n"
+                        "- **最优子结构**：原问题的最优解包含其子问题的最优解。\n"
+                        "- **重叠子问题**：递归分解时会反复遇到相同子问题，适合自底向上填表或记忆化消除冗余计算。\n"
+                        "- **无后效性**：当前阶段状态确定后，后续决策仅依赖当前状态，与之前路径无关。\n\n"
+                        "### 2. TCP 拥塞控制与快重传（TCP Reno）\n"
+                        "- **慢启动与拥塞避免**：`cwnd < ssthresh` 时每 RTT 指数翻倍，达到门限后每 RTT 线性加 1（AIMD）。\n"
+                        "- **快重传触发条件**：发送方连续收到 **3 个冗余 ACK** 时不等超时立即重传缺失报文段；快恢复把 `ssthresh` 设为当前 `cwnd / 2` 后进入拥塞避免。"
+                    ),
+                    cards=json.dumps([{"type": "sources", "data": {"items": src_multi}}] if src_multi else [], ensure_ascii=False),
+                    created_at=now - timedelta(hours=4) + timedelta(seconds=10),
+                ),
+            ])
         db.commit()
     elif user.username == "demo2":
         cache_pdf = _find_doc("存储系统")
-        s1 = ChatSession(user_id=user.id, title="Cache 三种地址映射方式对比",
-                         created_at=now - timedelta(hours=6))
-        db.add(s1)
-        db.flush()
-        src = [{"index": 1, "file_id": cache_pdf.id, "filename": cache_pdf.filename,
-                "section": "4.3 Cache 三种地址映射与替换写策略", "page": 2}] if cache_pdf else []
-        db.add_all([
-            ChatMessage(
-                session_id=s1.id, user_id=user.id, role="user",
-                content="Cache 的直接映射、全相联和组相联有什么区别？",
-                created_at=now - timedelta(hours=6),
-            ),
-            ChatMessage(
-                session_id=s1.id, user_id=user.id, role="assistant",
-                content=(
-                    "根据《计算机组成原理-第4章-存储系统（课件）.pdf》第 2 页：\n\n"
-                    "- **直接映射**：主存块只能放到 `主存块号 mod Cache行数` 唯一位置，硬件最简单但冲突率高。\n"
-                    "- **全相联映射**：主存块可放入任意行，冲突率最低，但需并行比较所有标记位，成本高。\n"
-                    "- **组相联映射**：将 Cache 分组，组间直接映射、组内全相联（常见 2 路 / 4 路 / 8 路），在命中率与硬件复杂度间取得最佳折中。"
+        if cache_pdf is not None:
+            s1 = ChatSession(user_id=user.id, title="Cache 三种地址映射方式对比",
+                             created_at=now - timedelta(hours=6))
+            db.add(s1)
+            db.flush()
+            src = [{"index": 1, "file_id": cache_pdf.id, "filename": cache_pdf.filename,
+                    "section": "4.3 Cache 三种地址映射与替换写策略", "page": 2}]
+            db.add_all([
+                ChatMessage(
+                    session_id=s1.id, user_id=user.id, role="user",
+                    content="Cache 的直接映射、全相联和组相联有什么区别？",
+                    created_at=now - timedelta(hours=6),
                 ),
-                cards=json.dumps([{"type": "sources", "data": {"items": src}}] if src else [], ensure_ascii=False),
-                created_at=now - timedelta(hours=6) + timedelta(seconds=9),
-            ),
-        ])
+                ChatMessage(
+                    session_id=s1.id, user_id=user.id, role="assistant",
+                    content=(
+                        "根据《计算机组成原理-第4章-存储系统（课件）.pdf》第 2 页：\n\n"
+                        "- **直接映射**：主存块只能放到 `主存块号 mod Cache行数` 唯一位置，硬件最简单但冲突率高。\n"
+                        "- **全相联映射**：主存块可放入任意行，冲突率最低，但需并行比较所有标记位，成本高。\n"
+                        "- **组相联映射**：将 Cache 分组，组间直接映射、组内全相联（常见 2 路 / 4 路 / 8 路），在命中率与硬件复杂度间取得最佳折中。"
+                    ),
+                    cards=json.dumps([{"type": "sources", "data": {"items": src}}], ensure_ascii=False),
+                    created_at=now - timedelta(hours=6) + timedelta(seconds=9),
+                ),
+            ])
+        else:
+            logic_doc = _find_doc("时序逻辑元件", "逻辑函数优化", "计算机逻辑基础")
+            p_logic = _find_page(logic_doc, ("触发器", "时序", "卡诺图"), 2)
+            s1 = ChatSession(user_id=user.id, title="组合逻辑与时序逻辑电路核心区别",
+                             created_at=now - timedelta(hours=6))
+            db.add(s1)
+            db.flush()
+            src = [{"index": 1, "file_id": logic_doc.id, "filename": logic_doc.filename,
+                    "section": "时序逻辑元件与状态转换", "page": p_logic}] if logic_doc else []
+            doc_label = f"《{logic_doc.filename}》" if logic_doc else "《数字逻辑与计算机组成》课件"
+            db.add_all([
+                ChatMessage(
+                    session_id=s1.id, user_id=user.id, role="user",
+                    content="组合逻辑电路和时序逻辑电路在结构和输出特性上有什么本质区别？",
+                    created_at=now - timedelta(hours=6),
+                ),
+                ChatMessage(
+                    session_id=s1.id, user_id=user.id, role="assistant",
+                    content=(
+                        f"根据你的课件{doc_label}第 {p_logic} 页整理如下：\n\n"
+                        "- **组合逻辑电路**：无记忆元件、无反馈回路，任意时刻输出仅取决于**当前输入**（常用卡诺图化简最小项）。\n"
+                        "- **时序逻辑电路**：由组合逻辑与**存储元件（锁存器/触发器）**组成，输出不仅取决于当前输入，还取决于电路的**历史状态**。\n"
+                        "- **两类经典模型**：Mealy 型输出与当前输入和现态都有关；Moore 型输出仅与现态有关。"
+                    ),
+                    cards=json.dumps([{"type": "sources", "data": {"items": src}}] if src else [], ensure_ascii=False),
+                    created_at=now - timedelta(hours=6) + timedelta(seconds=9),
+                ),
+            ])
         db.commit()
 
 
@@ -1498,7 +1638,7 @@ async def reset_demo_account(db: Session, user: User, data_dir: str | None = Non
             folder_set = DEMO1_FOLDERS if scope == "demo1" else DEMO2_FOLDERS if scope == "demo2" else set()
             if materials_dir is not None and folder_set:
                 await _ingest_folder(db, user, materials_dir, folder_set,
-                                     scope_prefix=user.username, data_dir=base_dir, max_per_user=80)
+                                     scope_prefix=user.username, data_dir=base_dir, max_per_user=120)
             else:
                 md_map = DOC_MAIN if scope == "demo1" else DOC_COCO if scope == "demo2" else {}
                 if md_map:
@@ -1548,7 +1688,7 @@ async def seed_if_empty(db: Session, data_dir: str | None = None) -> None:
             if materials_dir is not None and folder_set:
                 await _ingest_folder(db, user, materials_dir, folder_set,
                                      scope_prefix=acc["username"],
-                                     data_dir=Path(data_dir), max_per_user=80)
+                                     data_dir=Path(data_dir), max_per_user=120)
             else:
                 md_map = DOC_MAIN if scope == "demo1" else DOC_COCO if scope == "demo2" else {}
                 if md_map:

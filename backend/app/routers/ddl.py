@@ -17,6 +17,7 @@ from ..security import get_current_user
 from ..services import parser
 from ..services.advisor import related_files_for_ddl
 from ..services.dateparse import relative_days_phrase
+from ..services.exam_change import ExamChangeError, ExamChangeIn, confirm_exam_change, preview_exam_notice
 from ..services.ingest import get_or_create_course
 from ..services.llm import user_llm_options
 from ..services.reminders import reset_reminders
@@ -269,8 +270,28 @@ def extract(body: ExtractIn, user: User = Depends(get_current_user), db: Session
                 "count": len(created), "message": message}
     if body.text is None:
         raise HTTPException(400, "请提供通知文字 text，或提供 commit=true 的 items")
+    change = preview_exam_notice(db, user.id, body.text)
+    if change is not None:
+        return {"items": [], "count": 0, "message": change["message"], "exam_change": change}
     items, valid = _preview(db, user, body.text, "text")
     return {"items": items, "count": valid, "message": _preview_message(items, valid)}
+
+
+@router.post("/exam-change/confirm")
+def apply_exam_notice(body: ExamChangeIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    try:
+        return confirm_exam_change(db, user.id, body)
+    except ExamChangeError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+def _exam_change_from_ocr(db: Session, user: User, text: str, engine: str) -> dict | None:
+    change = preview_exam_notice(db, user.id, text)
+    if change is None:
+        return None
+    return {"items": [], "count": 0, "message": change["message"], "exam_change": change,
+            "ocr_text": text, "engine": engine}
 
 
 # ---------------- 截图 OCR ----------------
@@ -314,6 +335,9 @@ async def preview_ocr_image(db: Session, user: User, data: bytes, ext: str) -> d
     if vres is not None:
         vtext = vres.get("text", "")
         vitems = vres.get("items") or []
+        change = _exam_change_from_ocr(db, user, vtext, "vision")
+        if change is not None:
+            return change
         if not vitems:
             vitems, valid = _preview(db, user, vtext, "ocr")
         else:
@@ -347,6 +371,9 @@ async def preview_ocr_image(db: Session, user: User, data: bytes, ext: str) -> d
             pass
     if not text.strip():
         return {"ocr_text": "", "items": [], "count": 0, "engine": "paddleocr", "message": "图片中没有识别到文字"}
+    change = _exam_change_from_ocr(db, user, text, "paddleocr")
+    if change is not None:
+        return change
     items, valid = _preview(db, user, text, "ocr")
     return {"ocr_text": text, "items": items, "count": valid, "engine": "paddleocr",
             "message": _preview_message(items, valid)}

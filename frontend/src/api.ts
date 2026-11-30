@@ -224,6 +224,29 @@ async function fetchBlob(path: string, label: string): Promise<Blob> {
   return resp.blob()
 }
 
+export interface ExamChangeConfirmation {
+  exam_id: number
+  old_date: string
+  new_date: string
+  new_time: string | null
+  revision: string
+}
+
+export type ExamChangeNotice =
+  | { status: 'needs_details' | 'already_applied'; message: string }
+  | {
+    status: 'preview'
+    message: string
+    course_name: string
+    old_due_at: string
+    new_due_at: string
+    ddl_action: 'update' | 'create'
+    completed_days: string[]
+    customized_days: string[]
+    changes: Array<{ date: string; before: string[]; after: string[] }>
+    confirmation: ExamChangeConfirmation
+  }
+
 export type ReviewTopicEdit =
   | { kind: 'existing' | 'knowledge'; index: number }
   | { kind: 'custom'; point: string }
@@ -324,6 +347,7 @@ export const api = {
   commitDdlCandidates: (items: any[]) => request('POST', '/api/ddl/extract', { items, commit: true }),
   ocrDdlPreview: (form: FormData) => request('POST', '/api/ddl/ocr', form, true),
   ocrDdl: (form: FormData) => api.ocrDdlPreview(form),                // 旧名字，等价于预览
+  confirmExamChange: (b: ExamChangeConfirmation) => request('POST', '/api/ddl/exam-change/confirm', b),
 
   reviews: () => request('GET', '/api/review'),
   makeReviewPlan: (b: { course_id: number; course_name?: string; exam_date: string; hours_per_day?: number; replace?: boolean }) =>

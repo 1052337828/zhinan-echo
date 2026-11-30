@@ -65,9 +65,9 @@ flowchart LR
 
 ## Windows 桌面版
 
-Windows 10 / 11 x64 可运行安装程序，或解压免安装版后双击 `知南·Echo.exe`。程序内置运行依赖，首次启动即可使用离线规则模式。在线模型可在系统设置中配置。
+Windows 10 / 11 x64 可运行安装程序，或解压免安装版后双击 `知南·Echo.exe`。启动后使用网页账号登录，即可查看与编辑同一份线上资料、待办和复习计划。 [知南·Echo 网页版](https://122.51.170.64/)
 
-资料、待办和设置保存在 `%LOCALAPPDATA%\ZhinanEcho\data`，安装和卸载会保留该目录。电脑上的应用运行期间可以使用本机日历订阅，手机可导入导出的 `.ics` 文件。
+从「工作区 → 本机离线工作区」打开电脑上原有的资料与账号。离线工作区单独保存在 `%LOCALAPPDATA%\ZhinanEcho\data`，安装和卸载会保留该目录。
 
 重新构建时，准备 Node.js 22.13+、Python 3.12+、uv、curl 和 NSIS 3.13，在仓库根目录执行 `python desktop/build_windows.py`。产物写入 `dist/windows/`。构建脚本校验 Windows x64 运行时和锁定的 Python 依赖，可在 macOS 或 Windows 上组装安装包。发布未经商业签名的安装程序时，Windows 可能显示发布者提示。
 
@@ -114,7 +114,7 @@ cp .env.example .env
 | `DATABASE_URL` | 数据库连接串（可切 PostgreSQL） | `sqlite:///./data/zhinan.db` |
 | `JWT_SECRET` | JWT 签名密钥（≥32 字符） | 留空时自动生成 `0600` 随机密钥 |
 | `ENVIRONMENT` | 运行环境（`development` / `production`） | `development`（生产关闭 `/docs`） |
-| `MAX_UPLOAD_MB` | 单文件上传大小上限（MB） | `50` |
+| `MAX_UPLOAD_MB` | 单文件上传大小上限（MB） | `100` |
 
 > 每个登录用户也可在「系统设置 → 模型」中保存多套自定义 OpenAI 兼容服务商配置档（DeepSeek / 智谱 GLM / 阿里百炼 / 硅基流动 / Kimi / OpenRouter / 自定义中转站），一键调用 `/models` 拉取可用模型、按服务商指定视觉模型，并在对话页顶栏原地切换当前生效模型。
 

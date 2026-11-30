@@ -235,3 +235,112 @@ def test_agent_tools_manage_course_and_reschedule_review_plan(client: TestClient
         assert synced is not None and synced.due_at.date() == new_exam
     finally:
         db.close()
+
+
+def test_reset_demo_with_external_materials_dir(client: TestClient, tmp_path, monkeypatch):
+    """配置 ZHINAN_MATERIALS_DIR（目录名不含「学习资料」）时，真实课程归属、复习计划、DDL 与对话引用均正常落地。"""
+    mat_dir = tmp_path / "materials"
+    files_to_create = {
+        "数据结构/课件/6 树和二叉树.md": "# 第6章 树和二叉树\n\n## 先序遍历与中序遍历\n二叉树的先序遍历、中序遍历、后序遍历和层序遍历。\n\n## 哈夫曼树\n带权路径长度 WPL 计算与哈夫曼编码构造。\n",
+        "计算机网络/PPT/第3章传输层.md": "# 第3章 传输层\n\n## TCP 拥塞控制\n慢启动、拥塞避免、快重传（3个冗余ACK）与快恢复。\n",
+        "算法设计与分析/ppt/Chapter-4 动态规划.md": "# 第4章 动态规划\n\n最优子结构、重叠子问题与无后效性，0-1背包和最长公共子序列。\n",
+        "数据库/期末试卷/数据库答案.md": "# 数据库系统期末试卷答案\n\n关系代数、SQL查询优化、3NF与BCNF范式分解、B+树索引。\n",
+        "面向对象编程/PPT/OOP_chap1.md": "# 面向对象程序设计第1章\n\n封装、继承、多态与虚函数动态绑定机制详解。\n",
+        "计算机逻辑基础/课件/第5章 时序逻辑元件.md": "# 第5章 时序逻辑元件\n\n锁存器、D触发器、JK触发器以及Mealy与Moore型时序电路状态转换。\n",
+    }
+    for rel, body in files_to_create.items():
+        p = mat_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+
+    monkeypatch.setenv("ZHINAN_MATERIALS_DIR", str(mat_dir))
+
+    db = SessionLocal()
+    try:
+        headers_by_user = {}
+        for uname, nick in (("demo1", "小南"), ("demo2", "小可")):
+            u = db.query(User).filter_by(username=uname).first()
+            if u is None:
+                u = User(username=uname, password_hash=hash_password("echo123456"), nickname=nick)
+                db.add(u)
+                db.commit()
+                db.refresh(u)
+            headers_by_user[uname] = {"Authorization": f"Bearer {create_token(u.id, u.created_at)}"}
+    finally:
+        db.close()
+
+    r1 = client.post("/api/user/reset-demo", headers=headers_by_user["demo1"])
+    assert r1.status_code == 200, r1.text
+    s1 = r1.json()["summary"]
+    assert s1["files"] == 5 and s1["courses"] == 5 and s1["exams"] == 2 and s1["sessions"] == 2, s1
+
+    c1 = {c["name"] for c in client.get("/api/courses", headers=headers_by_user["demo1"]).json()["items"]}
+    assert c1 == {"数据结构", "计算机网络", "算法设计与分析", "数据库系统", "面向对象程序设计"}
+    f1 = client.get("/api/files", headers=headers_by_user["demo1"]).json()["items"]
+    assert all(f["course_id"] is not None for f in f1)
+    by_name = {f["filename"]: f for f in f1}
+    assert by_name["OOP_chap1.md"]["type"] == "课件"
+    assert by_name["数据库答案.md"]["tags"]["course"] == "数据库系统"
+
+    dash1 = client.get("/api/dashboard", headers=headers_by_user["demo1"]).json()
+    assert {rv["course_name"] for rv in dash1["reviews"]} == {"数据结构", "计算机网络"}
+    sessions1 = client.get("/api/chat/sessions", headers=headers_by_user["demo1"]).json()
+    file_ids1 = {f["id"] for f in f1}
+    for sess in sessions1:
+        msgs = client.get(f"/api/chat/sessions/{sess['id']}/messages", headers=headers_by_user["demo1"]).json()
+        cards = [c for m in msgs for c in (m.get("cards") or []) if c.get("type") == "sources"]
+        assert cards and all(it["file_id"] in file_ids1 for c in cards for it in c["data"]["items"])
+
+    r2 = client.post("/api/user/reset-demo", headers=headers_by_user["demo2"])
+    assert r2.status_code == 200, r2.text
+    s2 = r2.json()["summary"]
+    assert s2["files"] == 1 and s2["courses"] == 1 and s2["exams"] == 1 and s2["sessions"] == 1, s2
+    dash2 = client.get("/api/dashboard", headers=headers_by_user["demo2"]).json()
+    assert dash2["reviews"][0]["course_name"] == "数字逻辑与计算机组成"
+
+
+def test_parse_pdf_skips_ocr_when_text_layer_exists_and_docx_wps_fallback(tmp_path, monkeypatch):
+    """含文字层的 PDF 即使夹杂纯图片/空白页也不应误触发整本 OCR；含 WPS 悬空 rel 的 docx 仍可提取正文。"""
+    import zipfile
+    import pymupdf
+    from docx import Document
+    from app.services import parser
+
+    # 1) 构造 3 页 PDF：第 1 页空白、第 2-3 页有文字层，验证不调用 _run_ocr_page
+    pdf_path = tmp_path / "mixed.pdf"
+    doc = pymupdf.open()
+    doc.new_page()  # 空白页
+    for idx in (2, 3):
+        p = doc.new_page()
+        p.insert_text((72, 72), f"Chapter {idx}: Data Structures and Algorithms overview text content.")
+    doc.save(str(pdf_path))
+    doc.close()
+
+    ocr_calls = []
+    monkeypatch.setattr(parser, "_ocr_available", lambda: True)
+    monkeypatch.setattr(parser, "_run_ocr_page", lambda page: ocr_calls.append(page.number) or "ocr")
+    parsed_pdf = parser.parse_pdf(str(pdf_path))
+    assert not ocr_calls, f"不应误触发 OCR: {ocr_calls}"
+    assert "Algorithms" in parsed_pdf.text
+
+    # 2) 构造含悬空 customUI.xml 关系的 docx，验证 XML 兜底解析成功
+    clean_docx = tmp_path / "clean.docx"
+    d = Document()
+    d.add_paragraph("离散数学期末考试复习重点：图论、群论与等价关系。")
+    d.save(str(clean_docx))
+
+    wps_docx = tmp_path / "wps_broken_rel.docx"
+    with zipfile.ZipFile(clean_docx, "r") as zin, zipfile.ZipFile(wps_docx, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "_rels/.rels":
+                extra = (
+                    b'<Relationship Id="rId99" '
+                    b'Type="http://schemas.microsoft.com/office/2006/relationships/ui/extensibility" '
+                    b'Target="userCustomization/customUI.xml"/></Relationships>'
+                )
+                data = data.replace(b"</Relationships>", extra)
+            zout.writestr(item, data)
+
+    parsed_docx = parser.parse_docx(str(wps_docx))
+    assert "离散数学期末考试复习重点" in parsed_docx.text

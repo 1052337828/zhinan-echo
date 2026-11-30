@@ -1145,7 +1145,7 @@ def handle_review_query(db: Session, user: User) -> dict:
             points = [p.get("point", "") for p in t.topics_list()][:6]
             done_tag = "（已完成）" if t.done else "（待完成）"
             replies.append(f"今天（{exam.course_name}，{exam.exam_date:%m月%d日} 考）{done_tag}：\n"
-                           f"今日任务：{'、'.join(points)}\n进度：{prog['done_points']}/{prog['total_points']} 知识点"
+                           f"今日复习任务：{'、'.join(points)}\n进度：{prog['done_points']}/{prog['total_points']} 知识点"
                            f"（{prog['percent']}%），已完成 {prog['done_days']}/{prog['total_days']} 天")
         else:
             replies.append(f"{exam.course_name}：今天没有安排复习任务，进度 {prog['percent']}%。"

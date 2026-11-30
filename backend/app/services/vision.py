@@ -35,7 +35,7 @@ def _vision_prompt(now: datetime) -> str:
         f"【当前时间】{now:%Y-%m-%d %H:%M}（星期{_WEEKDAYS[now.weekday()]}）｜"
         f"下周：{next_week}｜本月底：{month_end:%Y-%m-%d}\n"
         "要求：\n"
-        "1. text 字段如实抄录截图中的关键文字。看不到图片或无法读取时，返回 readable=false、空 text 和空 items。\n"
+        "1. text 字段如实抄录截图中的关键文字。遇到考试改期时，请保留课程名、改期字样以及新旧日期。看不到图片或无法读取时，返回 readable=false、空 text 和空 items。\n"
         "2. items 中每条任务包含：title（简洁任务名，≤40字）、due_at（YYYY-MM-DD HH:MM，只说了日期没说几点按 23:59）、"
         "course（课程名，不确定则留空）、priority（high/medium/low）、detail（原句摘录）。\n"
         "3. 不要编造截图中没有的截止时间；相对日期必须依据【当前时间】精确换算。\n"

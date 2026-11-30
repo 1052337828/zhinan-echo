@@ -72,8 +72,8 @@ const isImage = (f: any) => ['jpg', 'jpeg', 'png', 'gif', 'webp', 'img'].include
 const isMarkdown = (f: any) => ['md', 'markdown'].includes(extOf(f))
 const isTextLike = (f: any) => ['txt', 'text', 'md', 'markdown'].includes(extOf(f))
 const isDocx = (f: any) => extOf(f) === 'docx'
-const isPptx = (f: any) => extOf(f) === 'pptx'
-const canInlinePreview = (f: any) => isPdf(f) || isImage(f) || isTextLike(f) || isDocx(f) || isPptx(f)
+const isPresentation = (f: any) => ['ppt', 'pptx'].includes(extOf(f))
+const canInlinePreview = (f: any) => isPdf(f) || isImage(f) || isTextLike(f) || isDocx(f) || isPresentation(f)
 
 function extLabel(f: any): string {
   const e = extOf(f).toUpperCase()
@@ -216,12 +216,21 @@ function clearFilters() {
 // ---------- 上传 ----------
 
 const uploading = ref(false)
-const uploadStatus = ref('')
+type UploadEntry = {
+  filename: string
+  status: 'pending' | 'working' | 'ready' | 'duplicate' | 'failed'
+  error?: string
+}
+const uploadEntries = ref<UploadEntry[]>([])
+const uploadFinished = computed(() => uploadEntries.value.filter(entry => entry.status !== 'pending' && entry.status !== 'working').length)
+const uploadLabels = { pending: '等待上传', working: '上传并解析中', ready: '已入库', duplicate: '重复资料', failed: '未能入库' }
 const uploadCourse = ref<number | null>(null)
 const dragOver = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 
-function pickFiles() { fileInput.value?.click() }
+function pickFiles() {
+  if (!uploading.value) fileInput.value?.click()
+}
 function onFileInput(e: Event) {
   const t = e.target as HTMLInputElement
   const list = Array.from(t.files || [])
@@ -235,7 +244,7 @@ function onDrop(e: DragEvent) {
 }
 
 /** 结果里的「重复文件」：新版接口用 status，旧版只有一句提示文字 */
-const isDuplicate = (r: any) => r?.status === 'duplicate' || r?.duplicate === true || /重复|已存在|相同/.test(r?.error || '')
+const isDuplicate = (r: any) => r?.status === 'duplicate' || r?.duplicate === true || /重复|已存在|已经有这份文件|相同/.test(r?.error || '')
 
 function reportResults(results: any[]) {
   const ok = results.filter(r => r?.ok)
@@ -249,20 +258,39 @@ function reportResults(results: any[]) {
   return { ok, dup, bad }
 }
 
-async function upload(list: File[], force = false) {
+async function upload(list: File[], force = false, courseId = uploadCourse.value) {
   if (!list.length) return
   if (uploading.value) return ElMessage.info('上一批资料还在解析，请稍候')
   uploading.value = true
-  uploadStatus.value = `正在解析入库 ${list.length} 份资料…`
-  const form = new FormData()
-  list.forEach(f => form.append('files', f))
-  if (uploadCourse.value) form.append('course_id', String(uploadCourse.value))
-  if (force) form.append('allow_duplicate', '1')
-  let results: any[] = []
+  const startIndex = force ? uploadEntries.value.length : 0
+  uploadEntries.value.splice(startIndex, uploadEntries.value.length - startIndex,
+    ...list.map(file => ({ filename: file.name, status: 'pending' as const })))
+  const results: any[] = []
   try {
-    const d = await api.upload('/api/files/upload', form)
-    results = Array.isArray(d?.results) ? d.results : []
-  } catch { /* api 层已提示 */ } finally { uploading.value = false }
+    // Each request has only one file, so a batch of individually valid files cannot hit the proxy's body limit.
+    for (const [i, file] of list.entries()) {
+      const entry = uploadEntries.value[startIndex + i]!
+      entry.status = 'working'
+      const form = new FormData()
+      form.append('files', file)
+      if (courseId) form.append('course_id', String(courseId))
+      if (force) form.append('allow_duplicate', '1')
+      try {
+        const data = await api.upload('/api/files/upload', form)
+        const result = data?.results?.[0]
+        if (!result) throw new Error('服务器没有返回上传结果')
+        results.push(result)
+        entry.status = result.ok ? 'ready' : isDuplicate(result) ? 'duplicate' : 'failed'
+        entry.error = result.error
+      } catch (error: any) {
+        const message = statusOf(error) === 413 ? '文件超过服务器的上传大小限制' : error?.message || '上传失败，请重试'
+        entry.status = 'failed'
+        entry.error = message
+      }
+    }
+  } finally {
+    uploading.value = false
+  }
 
   if (!results.length) return
   const { dup } = reportResults(results)
@@ -280,7 +308,7 @@ async function upload(list: File[], force = false) {
       })
     } catch { return }
     const again = dup.map(r => list.find(f => f.name === r.filename)).filter((f): f is File => !!f)
-    if (again.length) upload(again, true)
+    if (again.length) upload(again, true, courseId)
   }
 }
 
@@ -355,7 +383,7 @@ async function openDetail(f: FFile) {
   } finally { detailLoading.value = false }
   const d = detail.value
   detailTab.value = canInlinePreview(d) ? 'preview' : 'content'
-  if (!isPptx(d)) {
+  if (!isPresentation(d)) {
     await ensureTicket(true)
     loadPreviewFor(d)
   }
@@ -385,7 +413,7 @@ function loadPreviewFor(d: any) {
 }
 
 watch(detailTab, (t) => {
-  if (t !== 'preview' || !detail.value || isPptx(detail.value)) return
+  if (t !== 'preview' || !detail.value || isPresentation(detail.value)) return
   ensureTicket().then(() => loadPreviewFor(detail.value))
 })
 
@@ -716,14 +744,14 @@ onMounted(async () => {
          @click="pickFiles" @keydown.enter="pickFiles"
          @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
       <input ref="fileInput" type="file" multiple hidden
-             accept=".pdf,.docx,.pptx,.txt,.md,.markdown,.jpg,.jpeg,.png" @change="onFileInput" />
+             accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.text,.md,.markdown,.jpg,.jpeg,.png" @change="onFileInput" />
       <el-icon :size="18" class="up-icon" :class="{ 'is-loading': uploading }">
         <Loading v-if="uploading" />
         <UploadFilled v-else />
       </el-icon>
       <div class="up-text">
-        <b>{{ uploading ? uploadStatus : '拖拽资料到这里，或点击选择文件' }}</b>
-        <p>支持 PDF / Word / PPT / TXT / Markdown / 图片 · 自动解析全文、生成结构化标签、建立语义索引</p>
+        <b>{{ uploading ? `正在处理 ${uploadFinished} / ${uploadEntries.length} 份资料` : '拖拽资料到这里，或点击选择文件' }}</b>
+        <p>支持 PDF / Word / PPT / TXT / Markdown / 图片 · 逐文件解析并建立索引</p>
       </div>
       <div class="up-target" @click.stop @keydown.stop>
         <span class="fx-hint">上传到</span>
@@ -739,6 +767,21 @@ onMounted(async () => {
       <el-button type="primary" :loading="uploading" @click.stop="pickFiles">
         {{ uploading ? '解析入库中…' : '选择文件' }}
       </el-button>
+    </div>
+
+    <div v-if="uploadEntries.length" class="upload-results fx-panel" aria-label="上传记录">
+      <div class="upload-results-head">
+        <b>上传记录</b>
+        <span role="status">{{ uploadFinished }} / {{ uploadEntries.length }} 份已处理</span>
+        <el-button v-if="!uploading" text size="small" @click="uploadEntries = []">清除记录</el-button>
+      </div>
+      <ul>
+        <li v-for="(entry, index) in uploadEntries" :key="index">
+          <span class="upload-filename" :title="entry.filename">{{ entry.filename }}</span>
+          <strong :class="`upload-${entry.status}`">{{ uploadLabels[entry.status] }}</strong>
+          <span v-if="entry.error" class="upload-error">{{ entry.error }}</span>
+        </li>
+      </ul>
     </div>
 
     <!-- 搜索 + 筛选 -->
@@ -961,7 +1004,7 @@ onMounted(async () => {
                   <el-button link @click="detailTab = 'content'">查看解析文本</el-button>
                 </div>
               </div>
-              <SlideViewer v-else-if="isPptx(detail)" :key="detail.id" :file-id="detail.id" :detail="detail" />
+              <SlideViewer v-else-if="isPresentation(detail)" :key="detail.id" :file-id="detail.id" :detail="detail" />
               <template v-else-if="previewSrc">
                 <PdfViewer
                   v-if="isPdf(detail)"
@@ -1143,31 +1186,61 @@ onMounted(async () => {
 /* 上传区 */
 .upload {
   display: flex; align-items: center; gap: 16px; padding: 18px 24px;
-  border: 2px dashed var(--brand-3); border-radius: 26px;
-  background: linear-gradient(135deg, rgba(247, 242, 250, 0.86), rgba(232, 213, 240, 0.44));
-  backdrop-filter: blur(14px);
-  cursor: pointer; transition: all 0.2s;
+  border: 1px dashed var(--brand-4); border-radius: 26px;
+  background: var(--brand-7);
+  background: color-mix(in srgb, var(--white) 42%, var(--brand-6));
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s;
 }
-body[data-theme="dark"] .upload {
-  background: linear-gradient(135deg, rgba(46, 31, 68, 0.82), rgba(74, 48, 102, 0.40));
-}
-.upload:hover, .upload.drag {
-  border-color: var(--brand);
+.upload:hover {
+  border-color: var(--brand-3);
   background: var(--brand-6);
-  box-shadow: 0 10px 30px rgba(123, 75, 154, 0.14);
+}
+.upload.drag {
+  border-color: var(--brand);
+  background: var(--brand-5);
 }
 .upload:focus-visible { outline: 2px solid var(--fx-primary); outline-offset: 2px; }
 .up-icon {
-  flex-shrink: 0; color: var(--brand);
+  flex-shrink: 0; color: var(--brand-dark);
   width: 44px; height: 44px; border-radius: 14px;
-  background: var(--brand-6);
+  background: var(--brand-5);
   display: flex; align-items: center; justify-content: center;
 }
 .up-text { flex: 1; min-width: 0; }
-.up-text b { color: var(--brand); font-size: 15px; font-weight: 800; }
+.up-text b { color: var(--ink-1); font-size: 15px; font-weight: 800; }
 .up-text p { margin: 4px 0 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
 .up-target { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.up-target .fx-hint { color: var(--ink-2); }
 .up-target-sel { width: 150px; }
+.up-target-sel :deep(.el-select__wrapper),
+.up-target-sel :deep(.el-input__wrapper) {
+  background: var(--white);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+  --el-text-color-placeholder: var(--ink-2);
+}
+.up-target-sel :deep(.el-input) { --el-input-border-color: var(--line-2); }
+.up-target-sel :deep(.el-select__placeholder),
+.up-target-sel :deep(.el-select__caret) { color: var(--ink-2); }
+.up-target-sel :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 2px var(--brand-4) inset;
+}
+
+/* 上传记录 */
+.upload-results { padding: 12px 18px; }
+.upload-results-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.upload-results-head span { color: var(--ink-2); font-size: 12px; }
+.upload-results-head .el-button { margin-left: auto; }
+.upload-results ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 160px; overflow-y: auto; }
+.upload-results li {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+  padding: 6px 0; border-top: 1px solid var(--line-1);
+  color: var(--ink-2); font-size: 12px;
+}
+.upload-filename { min-width: 0; overflow-wrap: anywhere; color: var(--ink-1); }
+.upload-error { width: 100%; overflow-wrap: anywhere; }
+.upload-ready { color: var(--fx-success); }
+.upload-failed { color: var(--fx-danger-ink); }
 
 /* 工具栏 */
 .lib-toolbar { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; border-radius: 24px !important; }

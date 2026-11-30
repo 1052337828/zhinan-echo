@@ -299,3 +299,127 @@ def test_customized_review_tasks_stay_on_their_day(course, users, monkeypatch):
     adjusted = client.patch(f"/api/review/{plan['exam_id']}", json={"hours_per_day": 3}, headers=headers)
     assert adjusted.status_code == 200
     assert adjusted.json()["days"][1] == empty
+
+
+def test_exam_notice_previews_and_updates_existing_ddl(course, users):
+    from app.models import Exam, Notification, ReviewTask
+
+    owner, other = users
+    headers = owner["headers"]
+    old_date, new_date = dstr(9), dstr(6)
+    response = client.post("/api/review/plan", headers=headers,
+                           json={"course_id": course, "exam_date": old_date})
+    assert response.status_code == 201, response.text
+    plan = response.json()
+    exam_id = plan["exam_id"]
+    first, second = plan["days"][:2]
+    with SessionLocal() as db:
+        ddl = db.query(DDL).filter_by(user_id=owner["id"], course_id=course, source="review").one()
+        ddl_id = ddl.id
+        original_due = ddl.due_at
+        ddl.reminded = '["7d"]'
+        db.get(ReviewTask, first["task_id"]).done = True
+        db.get(ReviewTask, second["task_id"]).customized = True
+        db.commit()
+
+    notice = f"群通知，{plan['course_name']}原定{old_date}考试，提前到{new_date}下午3点。"
+    preview = client.post("/api/ddl/extract", headers=headers, json={"text": notice})
+    assert preview.status_code == 200, preview.text
+    payload = preview.json()
+    assert payload["items"] == []
+    change = payload["exam_change"]
+    assert change["status"] == "preview"
+    assert change["old_due_at"] == original_due.isoformat()
+    assert change["new_due_at"] == f"{new_date}T15:00:00"
+    assert change["changes"]
+    assert first["date"] in change["completed_days"]
+    assert second["date"] in change["customized_days"]
+    confirmation = change["confirmation"]
+    with SessionLocal() as db:
+        assert db.get(Exam, exam_id).exam_date.date().isoformat() == old_date
+        assert db.get(DDL, ddl_id).due_at == original_due
+
+    path = "/api/ddl/exam-change/confirm"
+    assert client.post(path, headers=other["headers"], json=confirmation).status_code == 404
+    tampered = {**confirmation, "new_date": dstr(5)}
+    assert client.post(path, headers=headers, json=tampered).status_code == 409
+    result = client.post(path, headers=headers, json=confirmation)
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == "applied"
+    assert client.post(path, headers=headers, json=confirmation).json()["status"] == "already_applied"
+    repeated = client.post("/api/ddl/extract", headers=headers, json={"text": notice})
+    assert repeated.json()["exam_change"]["status"] == "already_applied"
+    with SessionLocal() as db:
+        assert db.get(Exam, exam_id).exam_date.date().isoformat() == new_date
+        exams = db.query(DDL).filter_by(user_id=owner["id"], course_id=course, source="review").all()
+        assert [(ddl.id, ddl.due_at.isoformat()) for ddl in exams] == [(ddl_id, f"{new_date}T15:00:00")]
+        assert db.get(ReviewTask, first["task_id"]).topics_list() == first["topics"]
+        assert db.get(ReviewTask, second["task_id"]).topics_list() == second["topics"]
+        assert db.query(Notification).filter_by(user_id=owner["id"], ddl_id=ddl_id).count() == 1
+        assert not any(task.day.date().isoformat() > new_date and not (task.done or task.customized)
+                       for task in db.query(ReviewTask).filter_by(exam_id=exam_id))
+
+
+def test_exam_notice_requires_disambiguation_and_an_up_to_date_preview(course, users):
+    from app.models import Exam, ReviewTask
+
+    owner, _ = users
+    headers = owner["headers"]
+    dates = (dstr(6), dstr(12))
+    plans = [
+        client.post("/api/review/plan", headers=headers, json={"course_id": course, "exam_date": date}).json()
+        for date in dates
+    ]
+    course_name = plans[0]["course_name"]
+    path = "/api/ddl/extract"
+    ambiguous = client.post(path, headers=headers, json={"text": f"{course_name}考试改到{dstr(4)}。"}).json()
+    assert ambiguous["exam_change"]["status"] == "needs_details"
+    assert not ambiguous["items"]
+
+    pending = client.post(path, headers=headers, json={
+        "text": f"{course_name}原定{dates[0]}考试，现延期，具体日期另行通知。",
+    }).json()
+    assert pending["exam_change"]["status"] == "needs_details"
+    assert not pending["items"]
+
+    notice = f"{course_name}原定{dates[0]}考试，提前到{dstr(4)}。"
+    response = client.post("/api/chat", headers=headers, json={"message": notice})
+    assert response.status_code == 200, response.text
+    card = response.json()["cards"][0]
+    assert card["type"] == "exam_change"
+    confirmation = card["data"]["confirmation"]
+
+    with SessionLocal() as db:
+        assert db.get(Exam, plans[0]["exam_id"]).exam_date.date().isoformat() == dates[0]
+        task = db.get(ReviewTask, plans[0]["days"][0]["task_id"])
+        task.done = True
+        db.commit()
+    result = client.post("/api/ddl/exam-change/confirm", headers=headers, json=confirmation)
+    assert result.status_code == 409
+    with SessionLocal() as db:
+        assert db.get(Exam, plans[0]["exam_id"]).exam_date.date().isoformat() == dates[0]
+
+
+@pytest.mark.parametrize("engine", ["vision", "paddleocr"])
+def test_exam_notice_from_screenshot_reuses_the_preview(course, users, monkeypatch, engine):
+    owner, _ = users
+    headers = owner["headers"]
+    old_date, new_date = dstr(8), dstr(5)
+    created = client.post("/api/review/plan", headers=headers,
+                          json={"course_id": course, "exam_date": old_date}).json()
+    notice = f"{created['course_name']}原定{old_date}考试，\n提前到{new_date}。"
+
+    async def recognize(*args, **kwargs):
+        if engine == "vision":
+            return {"text": notice, "items": [{"title": "考试", "due_at": f"{new_date} 09:00"}]}
+        return None
+
+    monkeypatch.setattr("app.routers.ddl.extract_ddl_from_image", recognize)
+    monkeypatch.setattr("app.routers.ddl._ocr_engine_ready", lambda: True)
+    monkeypatch.setattr("app.routers.ddl.parser._run_ocr_image", lambda _: notice)
+    r = client.post("/api/ddl/ocr", headers=headers,
+                    files={"image": ("notice.png", b"test screenshot", "image/png")})
+    assert r.status_code == 200, r.text
+    assert r.json()["engine"] == engine
+    assert r.json()["items"] == []
+    assert r.json()["exam_change"]["confirmation"]["new_date"] == new_date

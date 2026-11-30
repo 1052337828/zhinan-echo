@@ -26,6 +26,7 @@ const LibraryView = defineAsyncComponent({
 const emit = defineEmits<{ (e: 'logout'): void }>()
 type ViewKey = 'dashboard' | 'chat' | 'library' | 'ddl' | 'review' | 'settings'
 const view = ref<ViewKey>('dashboard')
+const libraryOpened = ref(false)
 const nickname = ref(localStorage.getItem('echo_nickname') || '同学')
 const avatar = ref('')
 const username = ref('')
@@ -129,6 +130,7 @@ async function toggleBrowserNotify(on: boolean) {
   }
 }
 function switchView(k: any) {
+  if (k === 'library') libraryOpened.value = true
   view.value = k as ViewKey
 }
 function startChat() {
@@ -298,7 +300,7 @@ function logout() {
         </div>
         <DashboardView v-if="view === 'dashboard'" @jump="switchView" />
         <ChatPanel v-show="view === 'chat'" @jump="switchView" />
-        <LibraryView v-if="view === 'library'" />
+        <LibraryView v-if="libraryOpened" v-show="view === 'library'" />
         <DdlBoard v-if="view === 'ddl'" />
         <ReviewView v-if="view === 'review'" />
         <SettingsView v-if="view === 'settings'" @logout="logout" />

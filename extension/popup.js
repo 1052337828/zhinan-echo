@@ -1,18 +1,19 @@
 // 知南·Echo Chrome 扩展弹窗脚本（零外部依赖，所有 DOM 文本均用 textContent 防 XSS）
 
-const DEFAULT_SERVER = 'http://127.0.0.1:8000'
+const ECHO_ORIGIN = 'https://122.51.170.64'
 
 const $ = (id) => document.getElementById(id)
 
-let state = {
-  serverUrl: DEFAULT_SERVER,
+const state = {
   token: '',
   nickname: '',
   candidates: [],
 }
 
-function normBase(url) {
-  return String(url || DEFAULT_SERVER).trim().replace(/\/+$/, '')
+function showPassword(visible) {
+  $('password').type = visible ? 'text' : 'password'
+  const button = $('passwordToggle')
+  button.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码')
 }
 
 function setMsg(el, text, cls = 'hint') {
@@ -21,13 +22,13 @@ function setMsg(el, text, cls = 'hint') {
 }
 
 async function apiFetch(path, options = {}) {
-  const base = normBase(state.serverUrl)
   const headers = { ...(options.headers || {}) }
-  if (state.token) headers['Authorization'] = `Bearer ${state.token}`
+  const token = state.token
+  if (token) headers['Authorization'] = `Bearer ${token}`
   if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json'
-  const resp = await fetch(`${base}${path}`, { ...options, headers })
+  const resp = await fetch(`${ECHO_ORIGIN}${path}`, { ...options, headers, redirect: 'error' })
   const data = await resp.json().catch(() => ({}))
-  if (resp.status === 401) {
+  if (resp.status === 401 && token) {
     state.token = ''
     await chrome.storage.local.remove(['token', 'nickname'])
     renderAuth()
@@ -46,7 +47,6 @@ function renderAuth() {
   $('extractCard').classList.toggle('hidden', !loggedIn)
   $('userBar').classList.toggle('hidden', !loggedIn)
   $('userLabel').textContent = state.nickname || '已登录'
-  $('serverUrl').value = state.serverUrl
 }
 
 function candStatus(c) {
@@ -238,9 +238,14 @@ async function grabCurrentSelection() {
 
 async function init() {
   const saved = await chrome.storage.local.get(['serverUrl', 'token', 'nickname', 'pendingText'])
-  state.serverUrl = saved.serverUrl || DEFAULT_SERVER
-  state.token = saved.token || ''
-  state.nickname = saved.nickname || ''
+  const sameOrigin = saved.serverUrl === undefined || String(saved.serverUrl).replace(/\/+$/, '') === ECHO_ORIGIN
+  if (sameOrigin) {
+    state.token = saved.token || ''
+    state.nickname = saved.nickname || ''
+  }
+  if (saved.serverUrl !== undefined) {
+    await chrome.storage.local.remove(sameOrigin ? 'serverUrl' : ['serverUrl', 'token', 'nickname'])
+  }
   renderAuth()
 
   if (saved.pendingText) {
@@ -248,19 +253,21 @@ async function init() {
     await chrome.action.setBadgeText({ text: '' })
   }
 
-  $('loginBtn').addEventListener('click', async () => {
-    const server = normBase($('serverUrl').value)
+  $('passwordToggle').addEventListener('click', () => {
+    showPassword($('password').type === 'password')
+  })
+
+  $('loginCard').addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if ($('loginBtn').disabled) return
     const username = $('username').value.trim()
     const password = $('password').value
-    if (!/^https?:\/\//i.test(server)) {
-      return setMsg($('loginMsg'), '请填写以 http:// 或 https:// 开头的服务地址', 'err')
-    }
     if (!username || !password) {
       return setMsg($('loginMsg'), '请填写用户名和密码', 'err')
     }
     $('loginBtn').disabled = true
     setMsg($('loginMsg'), '正在登录…', 'hint')
-    state.serverUrl = server
+    showPassword(false)
     try {
       const res = await apiFetch('/api/auth/login', {
         method: 'POST',
@@ -269,10 +276,9 @@ async function init() {
       state.token = res.token || res.access_token || ''
       state.nickname = res.nickname || res.user?.nickname || username
       if (!state.token) {
-        throw new Error('服务器未返回登录凭证，请检查服务地址是否为知南·Echo 后端')
+        throw new Error('知南·Echo 未返回登录凭证，请稍后重试')
       }
       await chrome.storage.local.set({
-        serverUrl: state.serverUrl,
         token: state.token,
         nickname: state.nickname,
       })
@@ -297,7 +303,7 @@ async function init() {
   })
 
   $('openWebBtn').addEventListener('click', () => {
-    chrome.tabs.create({ url: normBase(state.serverUrl) })
+    chrome.tabs.create({ url: ECHO_ORIGIN + '/' })
   })
   $('grabSelBtn').addEventListener('click', grabCurrentSelection)
   $('extractBtn').addEventListener('click', doExtract)

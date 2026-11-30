@@ -38,7 +38,7 @@ def signing_key(key_dir, keytool):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--server", default="http://122.51.170.64")
+    cli.add_argument("--server", default="https://122.51.170.64")
     cli.add_argument("--output", type=Path, default=PROJECT / "dist/android/ZhinanEcho-Android.apk")
     cli.add_argument("--reuse-web-build", action="store_true")
     args = cli.parse_args()
